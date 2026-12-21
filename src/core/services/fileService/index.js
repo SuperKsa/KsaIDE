@@ -1,8 +1,9 @@
-// 文件域服务：项目根目录（data/project.json 持久化，默认 = solo-studio 自身）
-// 目录树 / 读 / 写 / 重命名 / 删除 / 新建 / 复制路径——同步回传，供 lanServer 路由直接 return
-// 精修追加：写文件记录快照（每 path 最近 50 条，独立 snapshots.json 原子写）、时间线/快照读取、媒体原始字节
+// 文件域服务：跟随当前激活项目（本地文件夹 / SSH 远程工作区）
+// 目录树 / 读 / 写 / 重命名 / 删除 / 新建 / 复制路径 + 写文件快照（每 path 最近 50 条，独立 snapshots.json 原子写）+ 时间线/快照/媒体原始字节
+// 本地操作同步回传；远程操作返回 Promise（由路由层统一 await）
 const fs = require('node:fs');
 const path = require('node:path');
+const remoteSsh = require('../projectService/remoteSsh');
 
 // 媒体扩展名 → Content-Type（/api/file/raw 用）
 const mediaTypes = {
@@ -12,22 +13,23 @@ const mediaTypes = {
   mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', m4a: 'audio/mp4',
 };
 
+// 非编辑对象不进树：依赖目录与版本库元数据体积大、噪音多
+const skipNames = new Set(['node_modules', '.git']);
+
+const remoteQuote = remoteSsh.quoteArg;
+
 function createFileService({ eventBus }) {
   const appRoot = path.resolve(__dirname, '..', '..', '..', '..'); // services/fileService → solo-studio
   const dataDir = process.env.SOLO_DATA_DIR || path.join(appRoot, 'data');
-  const metaFile = path.join(dataDir, 'project.json');
   const snapshotsFile = path.join(dataDir, 'snapshots.json');
   const snapshotLimit = 50;
 
-  // 根目录元数据：不存在则按默认值落盘（产品规则：默认编辑 solo-studio 自身）
-  if (!fs.existsSync(metaFile)) {
-    fs.mkdirSync(dataDir, { recursive: true });
-    fs.writeFileSync(metaFile, `${JSON.stringify({ root: appRoot }, null, 2)}\n`);
-  }
-  const root = JSON.parse(fs.readFileSync(metaFile, 'utf8')).root;
+  // 当前激活项目：由 core 装配处经 setProject 切换；为空 = 未打开任何项目
+  let project = null;
 
   // 快照仓：启动加载，写文件后追加并原子落盘（临时文件 + rename）
-  let snapshots = fs.existsSync(snapshotsFile) ? JSON.parse(fs.readFileSync(snapshotsFile, 'utf8')) : [];
+  const loadSnapshots = () => (fs.existsSync(snapshotsFile) ? JSON.parse(fs.readFileSync(snapshotsFile, 'utf8')) : []);
+  let snapshots = loadSnapshots();
   let snapSeq = 0;
   const persistSnapshots = () => {
     fs.mkdirSync(dataDir, { recursive: true });
@@ -36,7 +38,7 @@ function createFileService({ eventBus }) {
     fs.renameSync(tmpPath, snapshotsFile);
   };
 
-  // 记录一次写前/写后状态：同 path 仅保留最近 snapshotLimit 条
+  // 记录一次写后状态：同 path 仅保留最近 snapshotLimit 条
   function recordSnapshot(file, content, source) {
     const snapshot = {
       id: `snap-${Date.now().toString(36)}-${snapSeq++}`,
@@ -55,9 +57,6 @@ function createFileService({ eventBus }) {
     });
     return snapshot;
   }
-
-  // 非编辑对象不进树：依赖目录与版本库元数据体积大、噪音多
-  const skipNames = new Set(['node_modules', '.git']);
 
   const readDir = (dir) =>
     fs.readdirSync(dir, { withFileTypes: true })
@@ -83,21 +82,106 @@ function createFileService({ eventBus }) {
     }
   };
 
-  return {
-    rootPath: () => root,
+  const fail = (message, status) => {
+    const error = new Error(message);
+    error.status = status || 400;
+    throw error;
+  };
 
-    // 列目录树：dir 缺省即项目根
+  const requireProject = () => {
+    if (!project) fail('当前未打开任何项目');
+    return project;
+  };
+
+  const isRemote = () => project && project.kind === 'remote';
+
+  // 远程目录树：远端 sh 递归输出 D/F 路径行，本地组装成树（同本地规则：文件夹在前、同类按名称排序）
+  const remoteList = async (dir) => {
+    const target = dir || project.root;
+    const script = [
+      `cd ${remoteQuote(target)} || exit 3`,
+      '__solo_walk() {',
+      '  for p in "$1"/*; do',
+      '    [ -e "$p" ] || continue',
+      '    b=${p##*/}',
+      '    case "$b" in node_modules|.git) continue;; esac',
+      '    if [ -d "$p" ]; then printf \'D\\t%s\\n\' "$p"; __solo_walk "$p"; else printf \'F\\t%s\\n\' "$p"; fi',
+      '  done',
+      '}',
+      '__solo_start=$(pwd)',
+      '__solo_walk "$__solo_start"',
+    ].join('\n');
+    const output = await remoteSsh.execRemote(project, script, { timeout: 30000 });
+    const groups = new Map(); // 父目录 → 子项列表
+    const addChild = (parent, child) => {
+      if (!groups.has(parent)) groups.set(parent, []);
+      groups.get(parent).push(child);
+    };
+    for (const line of output.split('\n')) {
+      if (!line || (line[0] !== 'D' && line[0] !== 'F')) continue;
+      const tab = line.indexOf('\t');
+      if (tab < 0) continue;
+      const full = line.slice(tab + 1);
+      if (!full.startsWith('/')) continue;
+      const name = full.slice(full.lastIndexOf('/') + 1);
+      const parent = full.slice(0, full.lastIndexOf('/')) || '/';
+      if (name && !skipNames.has(name)) addChild(parent, { full, name, isDir: line[0] === 'D' });
+    }
+    const build = (parent, depth) => {
+      const list = groups.get(parent) || [];
+      list.sort((a, b) => (a.isDir === b.isDir ? a.name.localeCompare(b.name) : a.isDir ? -1 : 1));
+      return list.map((entry) =>
+        entry.isDir
+          ? { id: entry.full, label: entry.name, kind: 'folder', expanded: depth < 2, children: build(entry.full, depth + 1) }
+          : { id: entry.full, label: entry.name, kind: 'file' }
+      );
+    };
+    return { path: target, children: build(target, 0) };
+  };
+
+  const remoteWrite = async (file, content) => {
+    const base64 = Buffer.from(content, 'utf8').toString('base64');
+    const chunks = base64.match(/.{1,3000}/g) || [''];
+    const lines = ['__solo_tmp=/tmp/.solo-write-$$', ': > "$__solo_tmp"'];
+    for (const chunk of chunks) lines.push(`printf '%s' '${chunk}' >> "$__solo_tmp"`);
+    lines.push(`base64 -d "$__solo_tmp" > ${remoteQuote(file)}`, 'rm -f "$__solo_tmp"');
+    await remoteSsh.execRemote(project, lines.join('\n'), { timeout: 90000 });
+  };
+
+  const current = () => project;
+
+  return {
+    setProject(next) { project = next || null; },
+    project: current,
+    rootPath: () => (project ? project.root : ''),
+
+    // 列目录树：dir 缺省即项目根；未打开项目返回空树
     list(dir, cb) {
-      const target = dir || root;
+      if (!project) return cb({ path: '', children: [] });
+      if (isRemote()) return cb(remoteList(dir));
+      const target = dir || project.root;
       return cb(attempt(() => ({ path: target, children: buildTree(target, 0) })));
     },
 
     read(file, cb) {
+      requireProject();
+      if (isRemote()) {
+        return cb(remoteSsh.execRemote(project, `cat ${remoteQuote(file)}`).then((content) => ({ path: file, content })));
+      }
       return cb(attempt(() => ({ path: file, content: fs.readFileSync(file, 'utf8') })));
     },
 
     // options.source：'user'（缺省）| 'ai'，落快照并广播 fileSnapshotRecorded
     write(file, content, cb, options = {}) {
+      requireProject();
+      if (isRemote()) {
+        return cb(
+          remoteWrite(file, content).then(() => {
+            recordSnapshot(file, content, options.source);
+            return { path: file, bytes: Buffer.byteLength(content) };
+          })
+        );
+      }
       return cb(
         attempt(() => {
           fs.writeFileSync(file, content, 'utf8');
@@ -122,25 +206,37 @@ function createFileService({ eventBus }) {
     // 单个快照全量内容：缺失抛 404
     snapshot(id, cb) {
       const found = snapshots.find((item) => item.id === id);
-      if (!found) {
-        const error = new Error(`快照不存在: ${id}`);
-        error.status = 404;
-        throw error;
-      }
+      if (!found) fail(`快照不存在: ${id}`, 404);
       return cb({ id: found.id, path: found.path, ts: found.ts, source: found.source, content: found.content });
     },
 
     // 媒体原始字节：按扩展名给 Content-Type，未登记类型回退 octet-stream
     raw(file, cb) {
-      return cb(
-        attempt(() => {
-          const ext = path.extname(file).slice(1).toLowerCase();
-          return { contentType: mediaTypes[ext] || 'application/octet-stream', buffer: fs.readFileSync(file) };
-        })
-      );
+      requireProject();
+      const ext = path.extname(file).slice(1).toLowerCase();
+      const contentType = mediaTypes[ext] || 'application/octet-stream';
+      if (isRemote()) {
+        return cb(
+          remoteSsh.execRemote(project, `base64 ${remoteQuote(file)}`, { timeout: 60000 }).then((output) => ({
+            contentType,
+            buffer: Buffer.from(output.replace(/\s+/g, ''), 'base64'),
+          }))
+        );
+      }
+      return cb(attempt(() => ({ contentType, buffer: fs.readFileSync(file) })));
     },
 
     rename(from, to, cb) {
+      requireProject();
+      if (isRemote()) {
+        return cb(
+          remoteSsh.execRemote(project, `mv ${remoteQuote(from)} ${remoteQuote(to)}`).then(() => {
+            snapshots = snapshots.map((item) => (item.path === from ? { ...item, path: to } : item));
+            persistSnapshots();
+            return { from, to };
+          })
+        );
+      }
       return cb(
         attempt(() => {
           fs.renameSync(from, to);
@@ -150,6 +246,10 @@ function createFileService({ eventBus }) {
     },
 
     remove(target, cb) {
+      requireProject();
+      if (isRemote()) {
+        return cb(remoteSsh.execRemote(project, `rm -rf ${remoteQuote(target)}`).then(() => ({ path: target })));
+      }
       return cb(
         attempt(() => {
           fs.rmSync(target, { recursive: true, force: true });
@@ -160,6 +260,11 @@ function createFileService({ eventBus }) {
 
     // kind: file | dir
     create(target, kind, cb) {
+      requireProject();
+      if (isRemote()) {
+        const script = kind === 'dir' ? `mkdir -p ${remoteQuote(target)}` : `: > ${remoteQuote(target)}`;
+        return cb(remoteSsh.execRemote(project, script).then(() => ({ path: target, kind })));
+      }
       return cb(
         attempt(() => {
           if (kind === 'dir') fs.mkdirSync(target, { recursive: true });
@@ -171,6 +276,7 @@ function createFileService({ eventBus }) {
 
     // 右键「复制路径」：服务端规整路径后交回，由渲染层写剪贴板
     copyPath(target, cb) {
+      if (isRemote()) return cb({ path: path.posix.normalize(String(target).replace(/\\/g, '/')) });
       return cb({ path: path.normalize(target) });
     },
   };

@@ -40,5 +40,20 @@
     symClass: stroke('<rect x="2" y="2" width="8" height="8" rx="1"/><path d="M4 5h4M4 7.2h2.6"/>'),
     symVariable: stroke('<path d="M2.2 3.2l2.6 5.6M6.4 3.2L3.8 8.8M6.6 8.8l2.6-5.6M7.8 6.8h2.6"/>'),
     symInterface: stroke('<rect x="2" y="2.4" width="8" height="7.2" rx="1"/><path d="M4 4.8h4M4 7h4"/>'),
+    // —— 第 7 轮新增（统一控件/标题栏/设置/发送框/编辑器共用） ——
+    editor: stroke('<rect x="1.6" y="2" width="8.8" height="8" rx="1"/><path d="M4.2 4.6L3 5.9l1.2 1.3M7.8 4.6L9 5.9 7.8 7.2"/>'),
+    settings: stroke('<circle cx="6" cy="6" r="1.8"/><path d="M6 1.6v1.4M6 9v1.4M1.6 6h1.4M9 6h1.4M2.9 2.9l1 1M8.1 8.1l1 1M9.1 2.9l-1 1M3.9 8.1l-1 1"/>'),
+    pin: stroke('<path d="M4.2 1.8h3.6l-.6 3 1.8 1.8H3l1.8-1.8-.6-3zM6 6.6v3.6"/>'),
+    copy: stroke('<rect x="4" y="4" width="6.4" height="6.4" rx="1"/><path d="M8 4V2.6a.8.8 0 0 0-.8-.8H2.6a.8.8 0 0 0-.8.8v4.6a.8.8 0 0 0 .8.8H4"/>'),
+    external: stroke('<path d="M6.6 2h3.4v3.4M10 2L5.4 6.6M9 7v2.6a.8.8 0 0 1-.8.8H2.6a.8.8 0 0 1-.8-.8V4a.8.8 0 0 1 .8-.8H5"/>'),
+    upload: stroke('<path d="M6 8V2.4M3.6 4.6L6 2.2l2.4 2.4M2 9.6h8"/>'),
+    at: stroke('<circle cx="6" cy="6" r="2.2"/><path d="M8.2 6c0 1 .4 1.6 1 1.6 1 0 1.4-1.2 1.4-2.2A4.6 4.6 0 1 0 8 10.2"/>'),
+    command: stroke('<path d="M7 2.4L5 9.6"/><path d="M3 8.2h3.2M5.8 3.8H9"/>'),
+    plugin: stroke('<path d="M4.2 2.4h3.6v2h1.6a.8.8 0 0 1 .8.8v2.4h-1.8a1.2 1.2 0 0 0 0 2.4h1.8v1.2a.8.8 0 0 1-.8.8H4.2a.8.8 0 0 1-.8-.8V4.4"/>'),
+    doc: stroke('<path d="M3 1.6h4l2 2v6.8H3zM5 5h2.6M5 7h2.6"/>'),
+    folderOpen: stroke('<path d="M1.6 3.2h3l1 1.2h3.2l-1 5.2H1.6z"/><path d="M1.8 4.4h8.4"/>'),
+    video: stroke('<rect x="1.6" y="2.8" width="6" height="6.4" rx="1"/><path d="M7.6 5.2l2.8-1.6v4.8l-2.8-1.6z"/>'),
+    audio: stroke('<path d="M4.6 8.8V3l4-1v5.8"/><circle cx="3.4" cy="8.8" r="1.2"/><circle cx="7.4" cy="7.8" r="1.2"/>'),
+    cloud: stroke('<path d="M3.4 9.4h5.4a1.9 1.9 0 0 0 .2-3.8A2.8 2.8 0 0 0 3.6 5 2.2 2.2 0 0 0 3.4 9.4z"/>'),
   };
 })();

@@ -43,10 +43,15 @@
     const release = (id) => {
       const entry = entries.get(id);
       if (!entry) return;
-      entry.es.close();
-      entry.term.dispose();
-      entry.host.remove();
       entries.delete(id);
+      entry.es.close();
+      entry.host.remove();
+      // 先让 xterm 已排期的 Viewport 刷新跑完一帧再销毁实例：避免销毁后刷新读到空 dimensions 抛错
+      requestAnimationFrame(() => {
+        setTimeout(() => {
+          try { entry.term.dispose(); } catch { /* 实例已释放 */ }
+        }, 0);
+      });
     };
 
     const fitActive = () => {

@@ -8,6 +8,8 @@ const ipcChannels = {
   windowClose: 'solo/windowClose', // 窗口关闭（renderer → main，主进程拦截后回发 quitRequested 走确认）
   quitRequested: 'solo/quitRequested', // 退出确认请求（main → renderer）
   windowForceClose: 'solo/windowForceClose', // 确认退出后强制关闭（renderer → main）
+  pickFolder: 'solo/pickFolder', // 系统文件夹对话框（renderer → main，invoke 返回路径或 null）
+  pickFiles: 'solo/pickFiles', // 系统文件对话框（renderer → main，invoke 返回路径数组）
 };
 
 module.exports = { ipcChannels };

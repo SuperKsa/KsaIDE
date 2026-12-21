@@ -1,7 +1,8 @@
-// 终端域服务：终端池（id 自增、标题 终端1/2/3…），每终端一个 shell 进程
-// 优先 node-pty（conpty 真终端），预编译加载失败则降级 child_process 管道（基础命令可用，TUI 不保证）
+// 终端域服务：终端池（id 自增、标题 终端1/2/3…），每终端一个 shell 进程；终端归属当前项目
+// 本地优先 node-pty（conpty 真终端），预编译加载失败则降级 child_process 管道；远程项目经系统 ssh 拉起交互会话
 // 输出广播给订阅者（lanServer 的 SSE 流挂进来）；创建/关闭经 eventBus 广播
 const { spawn: spawnPipe } = require('node:child_process');
+const remoteSsh = require('../projectService/remoteSsh');
 
 let pty = null;
 try {
@@ -13,6 +14,7 @@ try {
 function createTerminalHost({ eventBus, defaultCwd }) {
   const terminals = new Map(); // id → 终端会话对象
   let seq = 0;
+  let currentProject = null; // 由 core 装配处随项目切换注入
   const replayLimit = 64 * 1024; // 每终端留最近 64KB 输出，晚订阅者先回放（提示符不丢）
 
   const publish = (term, event) => {
@@ -28,13 +30,58 @@ function createTerminalHost({ eventBus, defaultCwd }) {
     eventBus.publish('terminalClosed', { id: term.id });
   };
 
+  // 远程项目：ssh 交互会话；密码认证在伪终端里等 password 提示注入一次，登录后自动 cd 到项目根
+  const spawnRemoteShell = (term, profile) => {
+    term.cwd = `${profile.user}@${profile.host}:${profile.root}`;
+    const sshCommand = process.platform === 'win32' ? 'ssh.exe' : 'ssh';
+    const args = remoteSsh.buildArgs(profile, { batchMode: profile.authType !== 'password', tty: true });
+    const needsPassword = profile.authType === 'password';
+    let passwordSent = !needsPassword;
+    let enteredRoot = false;
+
+    const handleOutput = (chunk) => {
+      const plain = chunk.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\r/g, '');
+      if (!passwordSent && /password[^\n]*:\s*$/i.test(plain)) {
+        passwordSent = true;
+        term.push(`${profile.password}\r`);
+      } else if (passwordSent && !enteredRoot && /[$#] $/.test(plain)) {
+        enteredRoot = true;
+        term.push(`cd ${remoteSsh.quoteArg(profile.root)}\r`);
+      }
+      term.buffer = (term.buffer + chunk).slice(-replayLimit);
+      publish(term, { type: 'output', data: chunk });
+    };
+
+    if (pty) {
+      const proc = pty.spawn(sshCommand, args, { name: 'xterm-256color', cols: 100, rows: 30, env: process.env });
+      proc.onData(handleOutput);
+      proc.onExit(({ exitCode }) => finish(term, exitCode === 0 ? 'exited' : 'failed'));
+      term.push = (data) => proc.write(data);
+      term.resize = (cols, rows) => proc.resize(cols, rows);
+      term.stop = () => proc.kill();
+      return;
+    }
+    const child = spawnPipe(sshCommand, args, { env: process.env, windowsHide: true });
+    child.stdout.on('data', (chunk) => handleOutput(chunk.toString()));
+    child.stderr.on('data', (chunk) => handleOutput(chunk.toString()));
+    child.on('exit', (code) => finish(term, code === 0 ? 'exited' : 'failed'));
+    term.push = (data) => child.stdin.write(data);
+    term.resize = () => {};
+    term.stop = () => child.kill();
+  };
+
   const spawnShell = (term) => {
+    if (term.remoteProfile) {
+      spawnRemoteShell(term, term.remoteProfile);
+      return;
+    }
+    const cwd = term.cwd || defaultCwd;
     if (pty) {
       const ptyProcess = pty.spawn('powershell.exe', ['-NoLogo'], {
         name: 'xterm-256color',
         cols: 100,
         rows: 30,
-        cwd: term.cwd,
+        cwd,
         env: process.env,
       });
       ptyProcess.onData((chunk) => {
@@ -48,7 +95,7 @@ function createTerminalHost({ eventBus, defaultCwd }) {
       return;
     }
     // 降级：管道模式，stdin/stdout 直连（resize 无效——没有 TTY，全屏 TUI 不保证可用）
-    const child = spawnPipe('powershell.exe', ['-NoLogo'], { cwd: term.cwd, env: process.env, windowsHide: true });
+    const child = spawnPipe('powershell.exe', ['-NoLogo'], { cwd, env: process.env, windowsHide: true });
     const forward = (chunk) => {
       const text = chunk.toString();
       term.buffer = (term.buffer + text).slice(-replayLimit);
@@ -62,25 +109,39 @@ function createTerminalHost({ eventBus, defaultCwd }) {
     term.stop = () => child.kill();
   };
 
+  const projectSnapshot = (term) => ({ id: term.id, title: term.title, cwd: term.cwd, status: term.status, projectId: term.projectId });
+
   return {
-    create(cwd, cb) {
+    // 项目切换：后续新建终端归属新项目
+    setProject(project) {
+      currentProject = project || null;
+    },
+
+    create(cwd, cb, projectId) {
       seq += 1;
+      const project = currentProject;
       const term = {
         id: `t${seq}`,
         title: `终端${seq}`,
-        cwd: cwd || defaultCwd,
+        cwd: cwd || (project ? project.root : defaultCwd) || '',
+        projectId: projectId || (project ? project.id : 'default'),
+        remoteProfile: project && project.kind === 'remote' ? project : null,
         status: 'running',
         subscribers: new Set(),
         buffer: '',
       };
       spawnShell(term);
       terminals.set(term.id, term);
-      eventBus.publish('terminalCreated', { id: term.id, title: term.title, cwd: term.cwd });
-      return cb({ id: term.id, title: term.title, cwd: term.cwd, status: term.status });
+      const payload = projectSnapshot(term);
+      eventBus.publish('terminalCreated', payload);
+      return cb(payload);
     },
 
-    list(cb) {
-      return cb([...terminals.values()].map(({ id, title, cwd, status }) => ({ id, title, cwd, status })));
+    // projectId 传 null/缺省返回全部（兼容旧探针）；传值则只返回该项目终端
+    list(projectId, cb) {
+      if (typeof projectId === 'function') { cb = projectId; projectId = null; }
+      const rows = [...terminals.values()].filter((term) => !projectId || term.projectId === projectId).map(projectSnapshot);
+      return cb(rows);
     },
 
     input(id, data, cb) {

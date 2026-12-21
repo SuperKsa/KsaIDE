@@ -43,6 +43,12 @@
         body.appendChild(ui.el('div', 'sidebar-empty', `${mediaLabels[mediaKind]}文件不提供大纲`));
         return;
       }
+      if (state.outlineLoading) {
+        const loading = ui.el('div', 'sidebar-empty sidebar-loading');
+        loading.append(ui.el('span', 'loading-spinner'), ui.el('span', '', '正在分析大纲…'));
+        body.appendChild(loading);
+        return;
+      }
       if (!state.outline.length) {
         body.appendChild(ui.el('div', 'sidebar-empty', '当前文件无可提取的符号'));
         return;
@@ -62,7 +68,7 @@
 
     let prev = {};
     store.subscribe((state) => {
-      if (state.activeFileId !== prev.activeFileId || state.outline !== prev.outline) render(state);
+      if (state.activeFileId !== prev.activeFileId || state.outline !== prev.outline || state.outlineLoading !== prev.outlineLoading) render(state);
       prev = state;
     });
 

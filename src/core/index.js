@@ -1,9 +1,13 @@
-// core-host 进程入口：装配事件总线、JSON 存储、任务编排、域服务与 lanServer
+// core-host 进程入口：装配事件总线、JSON 存储、项目域、任务编排、域服务与 lanServer
+const fs = require('node:fs');
 const { createEventBus } = require('./eventBus');
 const { createJsonStore } = require('./jsonStore');
+const { createProjectService } = require('./services/projectService');
 const { createTaskOrchestrator } = require('./taskOrchestrator');
 const { createDiscussionHub } = require('./services/discussionHub');
+const { createTraeDatabase } = require('./services/traeDatabase');
 const { createTraeSessionService } = require('./services/traeSessionService');
+const { createModelService } = require('./services/modelService');
 const { createAgentRuntime } = require('./services/agentRuntime');
 const { createApprovalHub } = require('./services/approvalHub');
 const { createArtifactStore } = require('./services/artifactStore');
@@ -17,48 +21,60 @@ const { startLanServer } = require('./lanServer');
 const eventBus = createEventBus();
 // 编排与讨论室共用同一仓储：集合惰性建仓，各服务互不接触对方文件
 const store = createJsonStore();
+// 项目域先建：讨论/文件/git/终端都跟随当前激活项目
+const projectService = createProjectService({ eventBus });
 const orchestrator = createTaskOrchestrator({ store, eventBus });
-const discussionHub = createDiscussionHub({ store, eventBus });
-// 本次 Trae 会话数据文件加载（session_memory jsonl → 讨论消息），启动即同步一次
-const traeSessionService = createTraeSessionService({ discussionHub });
+const discussionHub = createDiscussionHub({ store, eventBus, getActiveProjectId: () => projectService.activeId() });
 
-// 域服务（M5）：多 Agent 并行运行时 / 审批中心 / 产出物登记（产出物与编排同走一份 store）
-const agentRuntime = createAgentRuntime({ eventBus, orchestrator });
-const approvalHub = createApprovalHub({ eventBus, store }); // store 注入：审批与 auto 开关持久化（M5 拍板）
-const artifactStore = createArtifactStore({ store, eventBus });
-
-// 域服务（M3）：全部经内核装配处接入，模块间不互引
+// 域服务：全部经内核装配处接入，模块间不互引
 const fileService = createFileService({ eventBus });
-const outlineService = createOutlineService();
+const outlineService = createOutlineService({ fileService });
 const gitService = createGitService({ root: fileService.rootPath() });
 const terminalHost = createTerminalHost({ eventBus, defaultCwd: fileService.rootPath() });
 const systemMonitor = createSystemMonitor();
+const agentRuntime = createAgentRuntime({ eventBus, orchestrator });
+const approvalHub = createApprovalHub({ eventBus, store });
+const artifactStore = createArtifactStore({ store, eventBus });
+const modelService = createModelService({ store, eventBus });
+
+// Trae 原始数据库直读（密钥在 traeDatabase/traeKey.js）→ 会话消息同步到讨论室
+const traeDatabase = createTraeDatabase();
+const traeSessionService = createTraeSessionService({ discussionHub, traeDatabase });
 
 let lanAddress = '';
 // 只有 fork 出来的 core 才有 IPC 通道；单独 node 起 core（白盒验收）时无 main 可转，直接跳过
 const sendToMain = (payload) => { if (process.send) process.send(payload); };
 
-// 状态事件经现有 IPC 骨干转发给 renderer：main 按 ipcChannels 表查键名，当前 core→renderer
-// 只有 coreReady 一条管道，事件统一封在该管道下发；payload.event 标事件名，
-// 附带 lan 是为了维持 coreReady 通道契约（main 按 channel 缓存补发，事件可能顶替 coreReady 被补发）
+// 状态事件经现有 IPC 骨干转发给 renderer：payload.event 标事件名，附带 lan 维持 coreReady 通道契约
 const stateEvents = ['taskCreated', 'taskUpdated', 'sessionStateChanged', 'subtaskAdvanced',
   'discussionCreated', 'messageSent', 'messageWithdrawn', 'submeetingConvened', 'submeetingConcluded', 'submeetingUpdated',
-  // M5：并行执行 / 审批 / 产出物（M5-ui 经同一下发口渲染团队·审批·产出物 TAB）
   'agentStarted', 'agentProgress', 'agentFinished', 'agentStep',
-  'approvalRequested', 'approvalDecided', 'approvalAutoApproved', 'artifactRegistered', 'fileSnapshotRecorded'];
+  'approvalRequested', 'approvalDecided', 'approvalAutoApproved', 'artifactRegistered', 'fileSnapshotRecorded',
+  'projectChanged', 'modelChanged'];
 for (const eventName of stateEvents) {
   eventBus.subscribe(eventName, (data) => {
     sendToMain({ channel: 'coreReady', payload: { event: eventName, data, lan: lanAddress } });
   });
 }
 
-// 会话状态活动条目迁入讨论室（M2ui 本地占位按计划迁移）：落默认讨论的消息流
+// 会话状态活动条目迁入讨论室：落当前项目的默认讨论消息流
 eventBus.subscribe('sessionStateChanged', (session) => {
   discussionHub.logSessionActivity(session, () => {});
 });
-// 精修：agent 步骤完成即落默认讨论消息（步骤持久化，左列活动流回读展示）
+// agent 步骤完成即落讨论消息（步骤持久化，左列活动流回读展示）
 eventBus.subscribe('agentStep', (step) => {
   if (step.status === 'done') discussionHub.logAgentStep(step, () => {});
+});
+
+// 项目切换：文件 / git / 终端服务跟随新项目根，并保证该项目有默认讨论
+const applyProject = (project) => {
+  fileService.setProject(project);
+  gitService.setProject(project);
+  terminalHost.setProject(project);
+};
+projectService.onActivate((project) => {
+  applyProject(project);
+  if (project) discussionHub.ensureProjectDiscussion(project.id, () => {});
 });
 
 // channel 名须与 main 的 ipcChannels 键名一致，main 据此查表转发给 renderer
@@ -68,17 +84,40 @@ eventBus.subscribe('lanListening', (lan) => {
   console.log(`[core] coreReady lan=${lan} pid=${process.pid}`);
 });
 
-// 首启种子：预置 1 条演示任务（2 个子任务 + 1 个 running session），供 UI 并行联调；
-// seeded 标记已落盘，重启不再灌入。种子先于监听执行，保证 main 缓存里最后一条 coreReady 仍是监听地址
-// 讨论室种子先跑：会话活动条目要落默认讨论，种子任务的 sessionStateChanged 才有落点
-discussionHub.seed(() => {
+// 启动顺序：项目初始化 → 存量讨论归属迁移 → Trae 会话绑定工作区项目并激活 → 各默认数据 → lanServer
+projectService.initialize();
+applyProject(projectService.active());
+const defaultProjectId = projectService.defaultProjectId();
+store.query('discussions', null, (rows) => {
+  rows.filter((item) => !item.projectId && defaultProjectId).forEach((item) => {
+    store.update('discussions', item.id, { projectId: defaultProjectId }, () => {});
+  });
+});
+
+let traeProjectId = projectService.activeId();
+let traeReady = false;
+try {
+  const info = traeSessionService.database.readFromDb();
+  traeReady = true;
+  if (info.projectRoot && fs.existsSync(info.projectRoot)) {
+    const project = projectService.ensureLocal(info.projectRoot, { activate: true });
+    applyProject(project);
+    traeProjectId = project.id;
+  }
+} catch (error) {
+  console.log(`[core] Trae 数据库暂不可读：${error.message}`);
+}
+
+discussionHub.ensureProjectDiscussion(projectService.activeId(), () => {
   orchestrator.seedDemo(() => {
-    traeSessionService.sync((result) => {
-      console.log(`[core] traeSession 数据文件 ${result.skipped ? '已是最新' : '已加载'} turns=${result.turns} files=${(result.files || []).length}`);
+    const finishStart = (result) => {
+      console.log(`[core] traeSession 数据库${result.skipped ? '无变化' : '已加载'} records=${result.records || 0} turns=${result.turns || 0} files=${(result.files || []).length}`);
       startLanServer(eventBus, orchestrator, {
         fileService, outlineService, gitService, terminalHost, systemMonitor, discussionHub,
-        agentRuntime, approvalHub, artifactStore, traeSessionService,
+        agentRuntime, approvalHub, artifactStore, traeSessionService, modelService, projectService,
       });
-    });
+    };
+    if (traeReady) traeSessionService.sync({ projectId: traeProjectId }, finishStart);
+    else finishStart({ skipped: true, records: 0, turns: 0, files: [] });
   });
 });

@@ -1,5 +1,5 @@
-// 右列状态仓：文件树 / 编辑 TAB 与缓冲 / 侧栏 TAB 与尺寸 / 大纲 / 时间线 / git / 终端池 / 系统监控
-// 数据全部来自 lanServer（真实数据），回调订阅；core 地址由 rightPane 从 appStore 转接进来
+// 右列状态仓：跟随当前项目（本地 / 远程）——文件树 / 编辑 TAB（历史回退+固定+缓冲）/ 侧栏 / 大纲 / 时间线 / git / 终端 / 监控
+// 数据全部来自 lanServer（真实数据）；加载态字段 fileLoading / outlineLoading / timelineLoading 供内容区立即显示 loading
 (function () {
   const stores = window.soloStores;
 
@@ -16,30 +16,45 @@
 
   const store = stores.createStore({
     lan: null,
+    projectId: null,
+    projectRoot: '',
+    projectKind: 'local',
+    pathSep: '\\',
     tree: [],
+    treeLoading: false,
     openFiles: [], // { id: 绝对路径, title: 文件名 }
     activeFileId: null,
-    fileContents: {}, // 路径 → 文本（打开时拉取的初始内容，编辑态以 Monaco 模型为准）
-    dirtyIds: [], // 未保存路径
-    sidebarTab: 'explorer', // 侧栏 TAB：explorer｜scm
+    fileContents: {}, // 路径 → 文本（初始/保存后内容；编辑态以 Monaco 模型为准）
+    dirtyIds: [],
+    pinnedIds: [], // 固定的编辑 TAB（排序在前、不显示关闭钮）
+    fileHistory: [], // 激活历史栈（关闭当前后回退上一个打开的标签）
+    fileLoading: false, // 当前激活文件加载中 → 编辑区/预览区显示 loading
+    sidebarTab: 'explorer',
     sidebarWidth: Number(localStorage.getItem('solo.sidebarWidth')) || 248,
     terminalHeight: Number(localStorage.getItem('solo.terminalHeight')) || 230,
-    outline: [], // 当前文件大纲符号（GET /api/file/outline）
-    timeline: [], // 当前文件快照列表（GET /api/file/timeline，新→旧）
-    previewSnapshotId: null, // 时间线当前预览的快照 id（未落盘）
-    restoreRequest: null, // { path, content, ts } → editorView 替换模型内容
-    revealRequest: null, // { line, column, ts } → editorView reveal 并聚焦
-    git: null, // { branch, files }
-    gitDiff: null, // { path, text }
+    outline: [],
+    outlineLoading: false,
+    timeline: [],
+    timelineLoading: false,
+    previewSnapshotId: null,
+    restoreRequest: null,
+    revealRequest: null,
+    mdMode: {}, // md 文件 → 'preview' | 'edit'（默认 preview）
+    git: null,
+    gitDiff: null,
     gitTip: '',
-    terminals: [], // { id, title, cwd, status }
+    terminals: [],
     activeTerminalId: null,
     monitor: { cpu: 0, memUsed: 0, memTotal: 0, ts: 0 },
   });
 
   const lanUrl = () => store.get().lan;
+  // 关闭到 0 个项目或切换项目的在途请求失败不再刷错误（无项目时请求无意义）
+  const logError = (error) => {
+    if (!store.get().projectId) return;
+    console.error('[rightStore]', error);
+  };
 
-  // 统一 JSON 请求：非 2xx 抛出服务端 error 文案（路由层原样带回）
   const json = (url, options) =>
     fetch(url, options).then((response) =>
       response.json().then((data) => {
@@ -47,7 +62,6 @@
         return data;
       })
     );
-
   const post = (path, body) =>
     json(`${lanUrl()}${path}`, {
       method: 'POST',
@@ -57,25 +71,31 @@
 
   const fileName = (target) => target.split(/[\\/]/).pop();
 
-  const logError = (error) => console.error('[rightStore]', error);
-
   // 切文件时清掉上一文件的大纲/时间线/还原请求，避免短暂显示旧数据
   const clearedMeta = () => ({ outline: [], timeline: [], previewSnapshotId: null, restoreRequest: null });
 
+  const moveItem = (list, from, to) => {
+    if (from < 0 || from >= list.length || to < 0 || to >= list.length) return [...list];
+    const next = [...list];
+    next.splice(to, 0, next.splice(from, 1)[0]);
+    return next;
+  };
+
   // 懒加载器：按当前文件拉大纲/时间线，切文件竞态时丢弃迟到响应
-  const fetchForActive = (endpoint, field) => {
-    const { activeFileId, lan } = store.get();
-    if (!activeFileId || !lan || mediaKind(activeFileId)) {
-      store.set({ [field]: [] });
+  const fetchForActive = (endpoint, field, loadingField) => {
+    const { activeFileId, lan, projectId } = store.get();
+    if (!activeFileId || !lan || !projectId || mediaKind(activeFileId)) {
+      store.set({ [field]: [], [loadingField]: false });
       return Promise.resolve();
     }
+    store.set({ [loadingField]: true });
     return json(`${lan}${endpoint}?path=${encodeURIComponent(activeFileId)}`)
       .then((data) => {
         if (store.get().activeFileId !== activeFileId) return;
-        store.set({ [field]: data.items || [] });
+        store.set({ [field]: data.items || [], [loadingField]: false });
       })
       .catch((error) => {
-        if (store.get().activeFileId === activeFileId) store.set({ [field]: [] });
+        if (store.get().activeFileId === activeFileId) store.set({ [field]: [], [loadingField]: false });
         logError(error);
       });
   };
@@ -84,18 +104,19 @@
   let snapshotListenerBound = false;
 
   const actions = {
-    // core 地址绑定：只在首次拿到时初始化右列（订阅会反复触发，未变化直接返回）
+    // core 地址绑定：右列一切请求的入口
     setLan(lan) {
       if (!lan || lan === store.get().lan) return;
       store.set({ lan });
-      actions.refreshTree();
-      actions.refreshGit();
       actions.startMonitor();
-      actions.initTerminals();
       actions.bindCoreEvents();
+      if (store.get().projectId) {
+        actions.refreshTree();
+        actions.refreshGit();
+        actions.initTerminals();
+      }
     },
 
-    // 监听 core 的 fileSnapshotRecorded：当前文件写入即刷新时间线（只注册一次，避免重复）
     bindCoreEvents() {
       if (snapshotListenerBound) return;
       snapshotListenerBound = true;
@@ -105,103 +126,273 @@
       });
     },
 
+    // 项目切换：清空该项目专属状态并重新加载（由 rightPane 监听 appStore 激活项目变化调用）
+    setProject(project) {
+      const id = project ? project.id : null;
+      if (id === store.get().projectId && (project ? project.root : '') === store.get().projectRoot) return;
+      const kind = project ? project.kind : 'local';
+      store.set({
+        projectId: id,
+        projectRoot: project ? project.root : '',
+        projectKind: kind,
+        pathSep: kind === 'remote' ? '/' : '\\',
+        tree: [],
+        treeLoading: false,
+        openFiles: [],
+        activeFileId: null,
+        fileContents: {},
+        dirtyIds: [],
+        pinnedIds: [],
+        fileHistory: [],
+        fileLoading: false,
+        outline: [],
+        outlineLoading: false,
+        timeline: [],
+        timelineLoading: false,
+        previewSnapshotId: null,
+        restoreRequest: null,
+        revealRequest: null,
+        mdMode: {},
+        git: null,
+        gitDiff: null,
+        gitTip: '',
+        terminals: [],
+        activeTerminalId: null,
+      });
+      if (!id || !lanUrl()) return;
+      actions.refreshTree();
+      actions.refreshGit();
+      actions.initTerminals();
+    },
+
     // —— 侧栏 TAB / 尺寸 ——
     switchSidebarTab(tab) {
       store.set({ sidebarTab: tab });
     },
-
     resizeSidebar(width) {
       const value = Math.min(520, Math.max(180, Math.round(width)));
       store.set({ sidebarWidth: value });
       localStorage.setItem('solo.sidebarWidth', String(value));
     },
-
     resizeTerminal(height) {
       const value = Math.min(Math.round(window.innerHeight * 0.6), Math.max(120, Math.round(height)));
       store.set({ terminalHeight: value });
       localStorage.setItem('solo.terminalHeight', String(value));
     },
 
-    // —— 文件 ——
+    // —— 文件树 / 文件 ——
     refreshTree() {
-      return json(`${lanUrl()}/api/files`)
+      const lan = lanUrl();
+      const requestProjectId = store.get().projectId;
+      if (!lan || !requestProjectId) return Promise.resolve();
+      store.set({ treeLoading: true });
+      return json(`${lan}/api/files`)
         .then((data) => {
-          const rootLabel = fileName(data.path);
-          const tree = [{ id: data.path, label: rootLabel, kind: 'folder', expanded: true, children: data.children }];
-          store.set({ tree });
-          // 首启自动打开 package.json：编辑区开箱即有内容（走查/截图无需先点树）
-          if (!store.get().openFiles.length) actions.openFile(`${data.path}\\package.json`);
+          if (store.get().projectId !== requestProjectId) return; // 已切走项目：丢弃迟到响应
+          const rootLabel = data.path ? fileName(data.path) : '';
+          const tree = data.path ? [{ id: data.path, label: rootLabel, kind: 'folder', expanded: true, children: data.children || [] }] : [];
+          store.set({ tree, treeLoading: false });
+          // 首启自动打开 package.json：编辑区开箱即有内容（仅本地项目且存在）
+          const state = store.get();
+          if (!state.openFiles.length && state.projectKind === 'local') {
+            const pkg = (data.children || []).find((child) => child.kind === 'file' && child.label === 'package.json');
+            if (pkg) actions.openFile(pkg.id, pkg.label);
+          }
         })
-        .catch(logError);
+        .catch((error) => {
+          if (store.get().projectId === requestProjectId) store.set({ treeLoading: false });
+          logError(error);
+        });
+    },
+
+    // 加载当前激活文件：媒体由预览视图在加载完成后回调 finishFileLoading；文本拉取完也解除 loading
+    loadFile(path) {
+      actions.refreshOutline();
+      actions.refreshTimeline();
+      if (mediaKind(path)) {
+        store.set({ fileLoading: true });
+        return Promise.resolve();
+      }
+      const cached = store.get().fileContents[path];
+      if (cached !== undefined) {
+        store.set({ fileLoading: false });
+        return Promise.resolve();
+      }
+      store.set({ fileLoading: true });
+      return json(`${lanUrl()}/api/file?path=${encodeURIComponent(path)}`)
+        .then((data) => {
+          if (store.get().activeFileId !== path) return;
+          store.set({ fileContents: { ...store.get().fileContents, [path]: data.content }, fileLoading: false });
+        })
+        .catch((error) => {
+          if (store.get().activeFileId === path) store.set({ fileLoading: false });
+          if (store.get().projectId) logError(error);
+        });
+    },
+
+    finishFileLoading(path) {
+      if (store.get().activeFileId === (path || store.get().activeFileId)) store.set({ fileLoading: false });
     },
 
     openFile(path, title) {
       const state = store.get();
-      const openFiles = state.openFiles.some((file) => file.id === path)
-        ? state.openFiles
-        : [...state.openFiles, { id: path, title: title || fileName(path) }];
-      store.set({ openFiles, activeFileId: path, ...clearedMeta() });
-      actions.refreshOutline();
-      actions.refreshTimeline();
-      // 媒体走预览（/api/file/raw），不拉文本内容
-      if (mediaKind(path) || state.fileContents[path] !== undefined) return Promise.resolve();
-      return json(`${lanUrl()}/api/file?path=${encodeURIComponent(path)}`)
-        .then((data) => store.set({ fileContents: { ...store.get().fileContents, [path]: data.content } }))
-        .catch(logError);
+      if (!path) return Promise.resolve();
+      if (state.openFiles.some((file) => file.id === path)) return actions.switchFile(path);
+      const history = state.activeFileId
+        ? [...state.fileHistory.filter((item) => item !== path && item !== state.activeFileId), state.activeFileId]
+        : state.fileHistory;
+      const openFiles = [...state.openFiles, { id: path, title: title || fileName(path) }];
+      const mdMode = /\.md$/i.test(path) ? { ...state.mdMode, [path]: state.mdMode[path] || 'preview' } : state.mdMode;
+      store.set({
+        openFiles,
+        activeFileId: path,
+        fileHistory: history,
+        mdMode,
+        fileLoading: true,
+        ...clearedMeta(),
+      });
+      return actions.loadFile(path);
     },
 
+    // 切换文件：立即置 loading（缓存命中时 loadFile 当帧解除）
     switchFile(id) {
-      if (id === store.get().activeFileId) return;
-      store.set({ activeFileId: id, ...clearedMeta() });
-      actions.refreshOutline();
-      actions.refreshTimeline();
+      const state = store.get();
+      if (!id || id === state.activeFileId) return;
+      const history = state.activeFileId
+        ? [...state.fileHistory.filter((item) => item !== id && item !== state.activeFileId), state.activeFileId]
+        : state.fileHistory;
+      store.set({ activeFileId: id, fileHistory: history, fileLoading: true, ...clearedMeta() });
+      actions.loadFile(id);
     },
 
+    // 关闭文件：回退历史栈最近仍打开的标签，否则相邻标签；允许全部关闭（编辑区空态）
     closeFile(id) {
       const state = store.get();
-      if (state.openFiles.length === 1) return; // 至少保留一个编辑 TAB（Ctrl+W 走 closeActiveFile 可关到 0）
+      const index = state.openFiles.findIndex((file) => file.id === id);
+      if (index < 0) return;
       const openFiles = state.openFiles.filter((file) => file.id !== id);
       const fileContents = { ...state.fileContents };
-      delete fileContents[id]; // 关闭即丢弃缓冲，重开时重新拉取
+      delete fileContents[id];
+      const mdMode = { ...state.mdMode };
+      delete mdMode[id];
       const closingActive = state.activeFileId === id;
+      let nextActive = state.activeFileId;
+      if (closingActive) {
+        nextActive = null;
+        for (let i = state.fileHistory.length - 1; i >= 0; i -= 1) {
+          const candidate = state.fileHistory[i];
+          if (openFiles.some((file) => file.id === candidate)) { nextActive = candidate; break; }
+        }
+        if (!nextActive) {
+          const adjacent = openFiles[Math.min(index, openFiles.length - 1)];
+          nextActive = adjacent ? adjacent.id : null;
+        }
+      }
       store.set({
         openFiles,
         fileContents,
-        activeFileId: closingActive ? openFiles[0].id : state.activeFileId,
+        mdMode,
+        pinnedIds: state.pinnedIds.filter((item) => openFiles.some((file) => file.id === item)),
+        activeFileId: nextActive,
+        fileHistory: state.fileHistory.filter((item) => item !== id && openFiles.some((file) => file.id === item)),
         dirtyIds: state.dirtyIds.filter((item) => item !== id),
+        fileLoading: false,
         ...(closingActive ? clearedMeta() : {}),
       });
       if (closingActive) {
         actions.refreshOutline();
         actions.refreshTimeline();
+        if (nextActive) actions.loadFile(nextActive);
       }
     },
 
-    // Ctrl+W 焦点区关闭：编辑器焦点时关闭当前文件（允许关到 0 个，编辑器显示空态）
     closeActiveFile() {
+      const target = store.get().activeFileId;
+      if (target) actions.closeFile(target);
+    },
+
+    // 关闭其他：保留当前项与所有固定项
+    closeOtherFiles(id) {
       const state = store.get();
-      const target = state.activeFileId;
-      if (!target) return;
-      const index = state.openFiles.findIndex((file) => file.id === target);
-      const openFiles = state.openFiles.filter((file) => file.id !== target);
+      const keep = (file) => file.id === id || state.pinnedIds.includes(file.id);
+      const openFiles = state.openFiles.filter(keep);
       const fileContents = { ...state.fileContents };
-      delete fileContents[target];
-      const next = openFiles[Math.min(index < 0 ? 0 : index, openFiles.length - 1)];
+      const mdMode = { ...state.mdMode };
+      state.openFiles.forEach((file) => {
+        if (keep(file)) return;
+        delete fileContents[file.id];
+        delete mdMode[file.id];
+      });
+      let activeFileId = state.activeFileId;
+      if (!openFiles.some((file) => file.id === activeFileId)) {
+        activeFileId = openFiles.some((file) => file.id === id) ? id : (openFiles[0] && openFiles[0].id) || null;
+      }
       store.set({
         openFiles,
         fileContents,
-        activeFileId: next ? next.id : null,
-        dirtyIds: state.dirtyIds.filter((item) => item !== target),
-        ...clearedMeta(),
+        mdMode,
+        dirtyIds: state.dirtyIds.filter((item) => openFiles.some((file) => file.id === item)),
+        fileHistory: state.fileHistory.filter((item) => openFiles.some((file) => file.id === item)),
+        activeFileId,
+        ...(activeFileId !== state.activeFileId ? { ...clearedMeta(), fileLoading: true } : {}),
       });
-      actions.refreshOutline();
-      actions.refreshTimeline();
+      if (activeFileId && activeFileId !== state.activeFileId) actions.loadFile(activeFileId);
     },
 
-    // Ctrl+W 焦点区关闭：终端焦点时关闭当前终端
-    closeActiveTerminal() {
-      const id = store.get().activeTerminalId;
-      if (id) return actions.closeTerminal(id);
+    // 固定/取消固定：固定项排在前面
+    togglePin(id) {
+      const state = store.get();
+      const pinned = state.pinnedIds.includes(id);
+      const pinnedIds = pinned ? state.pinnedIds.filter((item) => item !== id) : [...state.pinnedIds, id];
+      const openFiles = [...state.openFiles].sort((a, b) => (pinnedIds.includes(b.id) ? 1 : 0) - (pinnedIds.includes(a.id) ? 1 : 0));
+      store.set({ pinnedIds, openFiles });
+    },
+
+    reorderFiles(from, to) {
+      const state = store.get();
+      store.set({ openFiles: moveItem(state.openFiles, from, to) });
+    },
+
+    mdModeOf(path) {
+      const state = store.get();
+      if (state.mdMode[path]) return state.mdMode[path];
+      return /\.md$/i.test(path) ? 'preview' : 'edit';
+    },
+
+    setMdMode(path, mode) {
+      const state = store.get();
+      store.set({ mdMode: { ...state.mdMode, [path]: mode === 'edit' ? 'edit' : 'preview' } });
+    },
+
+    // 相对项目根的路径（统一 / 分隔），供应右键“复制相对路径”与“添加到对话”
+    relativePath(path) {
+      const { projectRoot } = store.get();
+      const norm = (value) => String(value || '').replace(/\\/g, '/').replace(/\/+$/, '');
+      const rootNorm = norm(projectRoot);
+      const pathNorm = String(path || '').replace(/\\/g, '/');
+      if (rootNorm && pathNorm.toLowerCase().startsWith(`${rootNorm.toLowerCase()}/`)) return pathNorm.slice(rootNorm.length + 1);
+      return pathNorm;
+    },
+
+    // 复制绝对路径（服务端规整后写系统剪贴板）
+    copyPath(path) {
+      return post('/api/file/copyPath', { path }).then((data) => {
+        if (data && data.path) window.soloBridge.clipboardWrite(data.path);
+        return data;
+      }).catch(logError);
+    },
+
+    // 复制相对项目根的路径（统一 / 分隔）并写剪贴板
+    copyRelativePath(path) {
+      const relative = actions.relativePath(path);
+      window.soloBridge.clipboardWrite(relative);
+      return relative;
+    },
+
+    revealInFileManager(path) {
+      if (store.get().projectKind === 'remote') return false;
+      window.soloBridge.showItemInFolder(path);
+      return true;
     },
 
     saveFile(path, content) {
@@ -213,7 +404,6 @@
             dirtyIds: state.dirtyIds.filter((item) => item !== path),
             previewSnapshotId: null,
           });
-          // 保存后大纲/时间线都可能变化，当前文件即时刷新
           if (path === store.get().activeFileId) {
             actions.refreshOutline();
             actions.refreshTimeline();
@@ -231,19 +421,14 @@
 
     // —— 大纲 / 时间线 ——
     refreshOutline() {
-      return fetchForActive('/api/file/outline', 'outline');
+      return fetchForActive('/api/file/outline', 'outline', 'outlineLoading');
     },
-
     refreshTimeline() {
-      return fetchForActive('/api/file/timeline', 'timeline');
+      return fetchForActive('/api/file/timeline', 'timeline', 'timelineLoading');
     },
-
-    // 大纲行点击：通知编辑器跳到该行并聚焦
     revealLine(line, column) {
       store.set({ revealRequest: { line, column: column || 1, ts: Date.now() } });
     },
-
-    // 时间线快照点击：只取快照内容交编辑器替换模型（不 POST、不落盘），用户 Ctrl+S 才保存
     previewSnapshot(id) {
       return json(`${lanUrl()}/api/file/snapshot/${id}`)
         .then((snapshot) => {
@@ -264,8 +449,10 @@
           const activeChanged = state.activeFileId === from;
           store.set({
             openFiles: state.openFiles.map((file) => (file.id === from ? { id: to, title: fileName(to) } : file)),
+            pinnedIds: state.pinnedIds.map((item) => (item === from ? to : item)),
             fileContents,
             dirtyIds: state.dirtyIds.map((item) => (item === from ? to : item)),
+            fileHistory: state.fileHistory.map((item) => (item === from ? to : item)),
             activeFileId: activeChanged ? to : state.activeFileId,
             ...(activeChanged ? clearedMeta() : {}),
           });
@@ -282,39 +469,38 @@
       return post('/api/file/remove', { path })
         .then(() => {
           const state = store.get();
-          if (state.openFiles.some((file) => file.id === path)) {
-            if (state.openFiles.length > 1) actions.closeFile(path);
-            else if (state.activeFileId === path) actions.closeActiveFile();
-          }
+          const targets = state.openFiles.filter((file) => file.id === path || file.id.startsWith(`${path}\\`) || file.id.startsWith(`${path}/`));
+          targets.forEach((file) => actions.closeFile(file.id));
           actions.refreshTree();
         })
         .catch(logError);
     },
 
-    // kind: file | dir；target 为完整路径（调用方按选中目录拼好）
     createEntry(target, kind) {
       return post('/api/file/create', { path: target, kind })
         .then(() => actions.refreshTree())
         .catch(logError);
     },
 
-    copyPath(path) {
-      return post('/api/file/copyPath', { path }).catch(logError);
-    },
-
     // —— git ——
     refreshGit() {
+      const requestProjectId = store.get().projectId;
+      if (!lanUrl() || !requestProjectId) return Promise.resolve();
       return json(`${lanUrl()}/api/git/status`)
-        .then((git) => store.set({ git, gitDiff: null, gitTip: '' }))
-        .catch((error) => store.set({ gitTip: error.message }));
+        .then((git) => {
+          if (store.get().projectId !== requestProjectId) return;
+          store.set({ git, gitDiff: null, gitTip: '' });
+        })
+        .catch((error) => {
+          if (store.get().projectId !== requestProjectId) return;
+          store.set({ git: null, gitTip: error.message });
+        });
     },
-
     selectGitFile(path) {
       return json(`${lanUrl()}/api/git/diff?path=${encodeURIComponent(path)}`)
         .then((diff) => store.set({ gitDiff: diff }))
         .catch((error) => store.set({ gitTip: error.message }));
     },
-
     commitGit(msg) {
       return post('/api/git/commit', { msg })
         .then(() => {
@@ -324,51 +510,60 @@
         .catch((error) => store.set({ gitTip: error.message }));
     },
 
-    // —— 终端 ——
+    // —— 终端（按项目过滤，切换项目只展示该项目终端）——
     initTerminals() {
-      return json(`${lanUrl()}/api/terminals`)
+      const lan = lanUrl();
+      const state = store.get();
+      if (!lan || !state.projectId) return Promise.resolve();
+      return json(`${lan}/api/terminals?projectId=${encodeURIComponent(state.projectId)}`)
         .then((list) => {
+          if (store.get().projectId !== state.projectId) return;
           if (list.length) {
             store.set({ terminals: list, activeTerminalId: list[0].id });
             return;
           }
-          // 首启没有终端就建一个（产品默认有终端1）
           actions.createTerminal();
         })
-        .catch(logError);
+        .catch((error) => {
+          if (store.get().projectId === state.projectId) logError(error);
+        });
     },
-
     createTerminal(cwd) {
-      return post('/api/terminals', cwd ? { cwd } : {})
+      const state = store.get();
+      if (!state.projectId || !lanUrl()) return Promise.resolve();
+      return post('/api/terminals', { projectId: state.projectId, ...(cwd ? { cwd } : {}) })
         .then((terminal) => {
+          const current = store.get();
+          if (current.projectId !== state.projectId) return;
+          store.set({ terminals: [...current.terminals, terminal], activeTerminalId: terminal.id });
+        })
+        .catch((error) => {
+          if (store.get().projectId === state.projectId) logError(error);
+        });
+    },
+    switchTerminal(id) {
+      if (store.get().terminals.some((item) => item.id === id)) store.set({ activeTerminalId: id });
+    },
+    closeActiveTerminal() {
+      const id = store.get().activeTerminalId;
+      if (id) actions.closeTerminal(id);
+    },
+    closeTerminal(id) {
+      return post(`/api/terminals/${id}/close`, {})
+        .then(() => {
           const state = store.get();
-          store.set({ terminals: [...state.terminals, terminal], activeTerminalId: terminal.id });
+          const terminals = state.terminals.filter((item) => item.id !== id);
+          store.set({
+            terminals,
+            activeTerminalId: state.activeTerminalId === id ? (terminals[0] && terminals[0].id) || null : state.activeTerminalId,
+          });
         })
         .catch(logError);
     },
-
-    switchTerminal(id) {
-      store.set({ activeTerminalId: id });
-    },
-
-    closeTerminal(id) {
-      return post(`/api/terminals/${id}/close`, {}).then(() => {
-        const state = store.get();
-        const terminals = state.terminals.filter((item) => item.id !== id);
-        store.set({
-          terminals,
-          activeTerminalId: state.activeTerminalId === id ? (terminals[0] && terminals[0].id) || null : state.activeTerminalId,
-        });
-      }).catch(logError);
-    },
-
     sendInput(id, data) {
-      // 输入与终端关闭存在天然竞态（关闭瞬间的在途输入），404 静默丢弃，不刷 console
       return post(`/api/terminals/${id}/input`, { data }).catch(() => {});
     },
-
     sendResize(id, cols, rows) {
-      // 同 sendInput：fit 触发的在途 resize 打到已关闭终端属预期，静默丢弃
       return post(`/api/terminals/${id}/resize`, { cols, rows }).catch(() => {});
     },
 

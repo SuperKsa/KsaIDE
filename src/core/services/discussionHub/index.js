@@ -20,7 +20,7 @@ const roleLines = {
 };
 const meetingLine = (speaker, topic) => (roleLines[speaker] || ((text) => `${speaker}：围绕「${text}」给出可执行建议。`))(topic);
 
-function createDiscussionHub({ store, eventBus }) {
+function createDiscussionHub({ store, eventBus, getActiveProjectId = () => null }) {
   const echo = (value) => value;
   let seq = 0;
   // 时间戳 + 进程内序号：重启后也不会与已落盘的 id 撞号
@@ -49,16 +49,22 @@ function createDiscussionHub({ store, eventBus }) {
   const orderedDiscussions = () => all('discussions').sort((a, b) => a.order - b.order);
   const openDiscussions = () => orderedDiscussions().filter((item) => item.status === 'open');
 
-  // —— discussion：创建 / 列表 / 重命名 / 关闭 ——
+  // —— discussion：创建 / 列表 / 重命名 / 关闭（按项目隔离，每个项目独立讨论列表）——
   function createDiscussion(input, cb) {
-    const order = orderedDiscussions().reduce((max, item) => Math.max(max, item.order), -1) + 1;
-    const discussion = { id: mkId('discussion'), title: input.title, status: 'open', summary: '', order, createdAt: Date.now() };
+    const projectId = input.projectId || getActiveProjectId() || '';
+    const sameProject = orderedDiscussions().filter((item) => item.projectId === projectId);
+    const order = sameProject.reduce((max, item) => Math.max(max, item.order), -1) + 1;
+    const discussion = { id: mkId('discussion'), title: input.title, status: 'open', summary: '', order, projectId, createdAt: Date.now() };
     const stored = store.insert('discussions', discussion, echo);
     eventBus.publish('discussionCreated', stored);
     return cb(stored);
   }
 
-  function listDiscussions(cb) { return cb(orderedDiscussions()); }
+  // projectId 传 null 返回全部（兼容旧探针）；传值只返回该项目的讨论
+  function listDiscussions(cb, projectId) {
+    const rows = projectId ? orderedDiscussions().filter((item) => item.projectId === projectId) : orderedDiscussions();
+    return cb(rows);
+  }
 
   function renameDiscussion(id, title, cb) {
     mustFind('discussions', id, 'discussion');
@@ -66,9 +72,10 @@ function createDiscussionHub({ store, eventBus }) {
   }
 
   function closeDiscussion(id, cb) {
-    mustFind('discussions', id, 'discussion');
-    // 产品规则（沿用 M2ui）：至少保留一个讨论，不允许关空
-    if (openDiscussions().length <= 1) fail('至少保留一个讨论', 409);
+    const target = mustFind('discussions', id, 'discussion');
+    // 产品规则（沿用 M2ui）：同一项目内至少保留一个讨论，不允许关空
+    const sameOpen = openDiscussions().filter((item) => item.projectId === target.projectId);
+    if (sameOpen.length <= 1) fail('至少保留一个讨论', 409);
     return cb(store.update('discussions', id, { status: 'ended' }, echo));
   }
 
@@ -308,8 +315,13 @@ function createDiscussionHub({ store, eventBus }) {
     stopped: '会话已停止',
   };
 
-  // 活动落点：默认讨论（第一条 open），但跳过外部会话数据导入的讨论（不污染导入内容）
-  const activityTarget = () => openDiscussions().find((item) => item.source !== 'traeSession') || openDiscussions()[0];
+  // 活动落点：当前项目第一条 open 讨论，但跳过外部会话数据导入的讨论（不污染导入内容）
+  const activityTarget = () => {
+    const projectId = getActiveProjectId();
+    const open = openDiscussions();
+    const own = projectId ? open.filter((item) => item.projectId === projectId) : open;
+    return own.find((item) => item.source !== 'traeSession') || own[0] || open[0];
+  };
 
   function logSessionActivity(session, cb) {
     const target = activityTarget();
@@ -319,22 +331,23 @@ function createDiscussionHub({ store, eventBus }) {
   }
 
   // 外部会话数据文件导入：按 source 定位讨论，内容指纹一致则跳过；否则整体重建消息并广播刷新
+  // projectId：所属项目（Trae 会话绑定其工作区项目）
   function syncImportedDiscussion(input, cb) {
     const existing = orderedDiscussions().find((item) => item.source === input.source);
-    if (existing && existing.sourceHash === input.hash) {
+    const projectId = input.projectId || (existing && existing.projectId) || getActiveProjectId() || '';
+    if (existing && existing.sourceHash === input.hash && existing.projectId === projectId) {
       return cb({ discussion: existing, turns: input.turns, skipped: true });
     }
     let discussion = existing;
     if (!discussion) {
-      // order = -1：排在首位，启动后即默认展示（数据文件内容 = 本次会话记录）
+      // order = -1：排在该项目首位，启动后即默认展示
       discussion = store.insert('discussions', {
         id: mkId('discussion'), title: input.title, status: 'open', summary: input.summary || '',
-        order: -1, source: input.source, createdAt: Date.now(),
+        order: -1, source: input.source, projectId, createdAt: Date.now(),
       }, echo);
     } else {
-      for (const old of all('messages').filter((item) => item.discussionId === discussion.id)) {
-        store.remove('messages', old.id, echo);
-      }
+      // 批量移除旧消息（一次落盘）：会话原始库每次新增消息都会触发重建，逐条写会放大成分钟级耗时
+      store.removeWhere('messages', (item) => item.discussionId === discussion.id, () => {});
     }
     const rows = input.messages.map((spec) => ({
       id: mkId('msg'), discussionId: discussion.id, role: spec.role, speaker: spec.speaker || null,
@@ -342,7 +355,7 @@ function createDiscussionHub({ store, eventBus }) {
     }));
     if (rows.length) store.insertMany('messages', rows, echo);
     discussion = store.update('discussions', discussion.id, {
-      title: input.title, summary: input.summary || '', sourceHash: input.hash, sourceFiles: input.files || [],
+      title: input.title, summary: input.summary || '', sourceHash: input.hash, sourceFiles: input.files || [], projectId,
     }, echo);
     eventBus.publish('discussionCreated', discussion);
     return cb({ discussion, turns: input.turns, skipped: false });
@@ -361,17 +374,27 @@ function createDiscussionHub({ store, eventBus }) {
     return cb(stored);
   }
 
-  // 首启种子：无讨论时建默认讨论（第一条讨论即默认讨论），已有数据则跳过
+  // 项目级默认讨论保障：该项目无 open 讨论时建「主讨论」（切项目/首启调用，返回项目内已有讨论）
+  function ensureProjectDiscussion(projectId, cb) {
+    if (!projectId) return cb(null);
+    const own = openDiscussions().filter((item) => item.projectId === projectId);
+    if (own.length) return cb(own[0]);
+    return createDiscussion({ title: '主讨论', projectId }, (created) => cb(created));
+  }
+
+  // 首启种子（兼容旧调用）：当前项目无讨论时建默认讨论，已有数据则跳过
   function seed(cb) {
-    if (orderedDiscussions().length) return cb();
-    createDiscussion({ title: '主讨论' }, () => cb());
+    const projectId = getActiveProjectId() || '';
+    const own = orderedDiscussions().filter((item) => item.projectId === projectId);
+    if (own.length) return cb();
+    createDiscussion({ title: '主讨论', projectId }, () => cb());
   }
 
   return {
     createDiscussion, listDiscussions, renameDiscussion, closeDiscussion,
     sendMessage, withdrawMessage, reEditMessage, listMessages,
     convene, speak, pause, resume, conclude, listSubmeetings, getSubmeeting,
-    digest, logSessionActivity, logAgentStep, syncImportedDiscussion, seed,
+    digest, logSessionActivity, logAgentStep, syncImportedDiscussion, seed, ensureProjectDiscussion,
   };
 }
 

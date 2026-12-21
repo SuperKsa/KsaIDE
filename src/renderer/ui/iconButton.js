@@ -5,7 +5,10 @@
   ui.createIconButton = ({ iconName, title = '', onClick = null, className = '' } = {}) => {
     const el = ui.el('button', `solo-icon-btn ${className}`.trim());
     el.appendChild(ui.icon(ui.icons[iconName]));
-    if (title) ui.attachTooltip(el, title);
+    if (title) {
+      el.title = title;
+      ui.attachTooltip(el, title);
+    }
     if (onClick) {
       el.addEventListener('click', (event) => {
         event.stopPropagation();

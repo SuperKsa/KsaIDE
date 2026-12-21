@@ -2,22 +2,27 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <title>Solo Studio</title>
+  <title>SoloStudio</title>
   <link rel="stylesheet" href="styles/theme.css" />
   <link rel="stylesheet" href="styles/layout.css" />
   <link rel="stylesheet" href="styles/right.css" />
+  <link rel="stylesheet" href="styles/controls.css" />
   <link rel="stylesheet" href="../../node_modules/xterm/css/xterm.css" />
 </head>
 <body>
   <div id="app"></div>
 
-  <!-- 自研控件库（顺序：工具 → 图标 → 控件 → 状态 → 视图） -->
+  <!-- 自研控件库（顺序：工具 → 图标 → 通用控件 → 浮层 → 状态 → 视图） -->
   <script src="ui/dom.js"></script>
   <script src="ui/icons.js"></script>
+  <script src="ui/fileIcons.js"></script>
+  <script src="ui/commentHover.js"></script>
+  <script src="ui/markdown.js"></script>
   <script src="ui/tooltip.js"></script>
   <script src="ui/button.js"></script>
   <script src="ui/iconButton.js"></script>
   <script src="ui/tabRow.js"></script>
+  <script src="ui/contextMenu.js"></script>
   <script src="ui/panel.js"></script>
   <script src="ui/list.js"></script>
   <script src="ui/tree.js"></script>
@@ -26,11 +31,11 @@
 
   <!-- 状态仓（回调订阅） -->
   <script src="stores/store.js"></script>
+  <script src="stores/editorSettings.js"></script>
   <script src="stores/appStore.js"></script>
   <script src="stores/rightStore.js"></script>
 
-  <!-- M3 依赖（全部本地自托管；xterm 必须先于 monaco 的 vs/loader.js——loader 会占位 AMD define，
-       xterm 的 UMD 分支见 define 即改走 AMD，window.Terminal 就挂不上） -->
+  <!-- 第三方本地自托管（xterm 必须先于 monaco 的 vs/loader.js：loader 会占位 AMD define） -->
   <script src="../../node_modules/xterm/lib/xterm.js"></script>
   <script src="../../node_modules/xterm-addon-fit/lib/xterm-addon-fit.js"></script>
   <script src="../../node_modules/monaco-editor/min/vs/loader.js"></script>
@@ -43,15 +48,16 @@
   <script src="views/submeetingDetail.js"></script>
   <script src="views/leftPane.js"></script>
   <script src="views/gitPanel.js"></script>
+  <script src="views/markdownPreview.js"></script>
   <script src="views/editorView.js"></script>
   <script src="views/terminalView.js"></script>
-  <!-- 精修新增视图（右列：分栏拖拽 / 媒体预览 / 大纲 / 时间线 / 资源管理器侧栏；左列：会议卡片） -->
   <script src="views/resizer.js"></script>
   <script src="views/mediaPreview.js"></script>
   <script src="views/outlinePanel.js"></script>
   <script src="views/timelinePanel.js"></script>
   <script src="views/explorerPanel.js"></script>
   <script src="views/meetingCard.js"></script>
+  <script src="views/settingsPanel.js"></script>
   <script src="views/rightPane.js"></script>
   <script src="views/app.js"></script>
 </body>

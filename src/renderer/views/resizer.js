@@ -1,10 +1,10 @@
 // 分栏拖拽条：mousedown 记起点 → window mousemove 实时改尺寸 → mouseup 收口
-// 拖拽条位于目标区域左侧（x 轴）或上方（y 轴），向内拖为增大尺寸，故 value = startValue - delta
+// sign：拖动方向系数（默认 -1 = 拖拽条在目标右侧/下方，向左/上拖增大；左列右缘拖拽条用 +1，向右拖增大）
 (function () {
   const ui = window.soloUi;
   const views = window.soloViews;
 
-  views.createResizer = ({ className = 'resizer', axis = 'x', min, max, getValue, onResize }) => {
+  views.createResizer = ({ className = 'resizer', axis = 'x', sign = -1, min = 0, max = 99999, getValue, onResize }) => {
     const el = ui.el('div', className);
     el.dataset.axis = axis;
 
@@ -14,17 +14,19 @@
       const startPos = axis === 'x' ? downEvent.clientX : downEvent.clientY;
       const startValue = getValue();
       el.classList.add('resizer--active');
+      document.body.classList.add('is-resizing');
 
       const onMove = (moveEvent) => {
         const pos = axis === 'x' ? moveEvent.clientX : moveEvent.clientY;
         const limitMax = typeof max === 'function' ? max() : max;
-        const next = Math.min(limitMax, Math.max(min, startValue - (pos - startPos)));
+        const next = Math.min(limitMax, Math.max(min, startValue + sign * (pos - startPos)));
         onResize(next);
       };
       const onUp = () => {
         window.removeEventListener('mousemove', onMove);
         window.removeEventListener('mouseup', onUp);
         el.classList.remove('resizer--active');
+        document.body.classList.remove('is-resizing');
       };
       window.addEventListener('mousemove', onMove);
       window.addEventListener('mouseup', onUp);

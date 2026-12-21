@@ -83,12 +83,19 @@ function createJsonStore() {
     return cb(id);
   }
 
+  // 批量删除：按谓词一次过滤、只落盘一次（重建导入会话数千条消息时避免逐条原子写）
+  function removeWhere(collection, predicate, cb) {
+    state[collection] = bucket(collection).filter((item) => !predicate(item));
+    persist();
+    return cb(null);
+  }
+
   function query(collection, predicate, cb) {
     const match = predicate || (() => true); // 不传谓词即取全量
     return cb(bucket(collection).filter(match).map(clone));
   }
 
-  return { get, set, insert, insertMany, update, remove, query };
+  return { get, set, insert, insertMany, update, remove, removeWhere, query };
 }
 
 module.exports = { createJsonStore };

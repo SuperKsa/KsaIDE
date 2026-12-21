@@ -1,0 +1,159 @@
+// core REST 白盒探针（纯 node，不启动 GUI）：独立 SOLO_DATA_DIR 起 core → curl 式断言 → 关闭清理
+import { spawn } from 'node:child_process';
+import net from 'node:net';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+// 取一个空闲端口作为探针 core 的独立监听端口（避开正在运行的应用实例占用的 7788）
+const freePort = await new Promise((resolve, reject) => {
+  const server = net.createServer();
+  server.once('error', reject);
+  server.listen(0, '127.0.0.1', () => {
+    const { port } = server.address();
+    server.close(() => resolve(port));
+  });
+});
+
+const appRoot = 'D:/JOB/KsaIDE2/solo-studio';
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solo-api-probe-'));
+// 模拟旧版 project.json（迁移默认本地项目 = solo-studio 自身）
+fs.writeFileSync(path.join(dataDir, 'project.json'), JSON.stringify({ root: appRoot }));
+// 临时外部项目目录
+const extraDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solo-extra-proj-'));
+
+let passed = 0;
+let failed = 0;
+const check = (name, ok, detail = '') => {
+  if (ok) passed += 1;
+  else failed += 1;
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` :: ${detail}` : ''}`);
+};
+
+const child = spawn(process.execPath, [path.join(appRoot, 'src/core/index.js')], {
+  env: { ...process.env, SOLO_DATA_DIR: dataDir, SOLO_LAN_PORT: String(freePort) },
+  stdio: ['ignore', 'pipe', 'pipe'],
+});
+
+let lan = '';
+const ready = new Promise((resolve, reject) => {
+  const timer = setTimeout(() => reject(new Error('core 启动超时')), 60000);
+  child.stdout.on('data', (chunk) => {
+    const text = chunk.toString();
+    const match = text.match(/coreReady lan=(\S+)/);
+    if (match && !lan) {
+      lan = match[1];
+      clearTimeout(timer);
+      resolve();
+    }
+  });
+  child.stderr.on('data', (chunk) => process.stderr.write(`[core-err] ${chunk}`));
+});
+
+const api = async (method, url, body) => {
+  const response = await fetch(`${lan}${url}`, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await response.json();
+  return { status: response.status, data };
+};
+
+try {
+  await ready;
+  check('coreReady lan 为局域网地址', /^http:\/\/\d+\.\d+\.\d+\.\d+:\d+$/.test(lan), lan);
+
+  const ping = await api('GET', '/api/ping');
+  check('GET /api/ping', ping.status === 200 && ping.data.ok === true);
+
+  // 项目：旧配置迁移 + Trae 工作区项目自动激活
+  const projects = await api('GET', '/api/projects');
+  if (typeof projects.data === 'string' || !projects.data || !projects.data.openIds) {
+    console.log('DEBUG /api/projects:', JSON.stringify(projects).slice(0, 600));
+    throw new Error(`/api/projects 响应异常: ${JSON.stringify(projects).slice(0, 300)}`);
+  }
+  const activeId = projects.data.activeId;
+  const openIds = projects.data.openIds;
+  check('项目列表含迁移项目与 Trae 工作区项目', openIds.length >= 2 && openIds.some((id) => path.resolve(id).toLowerCase() === path.resolve(appRoot).toLowerCase()), JSON.stringify(openIds));
+  check('激活项目为 Trae 工作区', activeId === 'd:\\JOB\\KsaIDE2' || activeId.replace(/\//g, '\\') === 'd:\\JOB\\KsaIDE2', String(activeId));
+  check('项目实体不含 password 字段', projects.data.projects.every((item) => !('password' in item) && !('privateKeyPath' in item)));
+
+  // Trae 数据库直读
+  const trae = await api('GET', '/api/trae-session');
+  check('GET /api/trae-session 直读记录', trae.status === 200 && trae.data.recordCount >= 30 && !!trae.data.dbFile, `records=${trae.data.recordCount} db=${trae.data.dbFile}`);
+  check('Trae 会话工作区识别', trae.data.projectRoot === 'd:\\JOB\\KsaIDE2', trae.data.projectRoot);
+
+  // 讨论按项目隔离 + 原始消息
+  const discussions = await api('GET', `/api/discussions?projectId=${encodeURIComponent(activeId)}`);
+  const traeDiscussion = discussions.data.find((item) => item.source === 'traeSession');
+  check('激活项目下存在 Trae 导入讨论', !!traeDiscussion, (discussions.data || []).map((d) => d.title).join(' | '));
+  if (traeDiscussion) {
+    const page = await api('GET', `/api/discussions/${traeDiscussion.id}/messages?limit=5000`);
+    check('Trae 讨论消息数 > 2000', page.data.total > 2000, `total=${page.data.total}`);
+    const hasReasoning = page.data.items.some((m) => m.meta && m.meta.tool === 'reasoning');
+    const hasUser = page.data.items.some((m) => m.role === 'user');
+    check('消息含用户原文与折叠思考步骤', hasUser && hasReasoning, `reasoning=${hasReasoning}`);
+    check('Trae 讨论归属激活项目', traeDiscussion.projectId === activeId);
+  }
+
+  // 打开并切换外部本地项目
+  const opened = await api('POST', '/api/projects/openLocal', { folder: extraDir });
+  check('POST /api/projects/openLocal', opened.status === 200 && opened.data.activeId === path.resolve(extraDir), String(opened.data.activeId));
+  const files = await api('GET', '/api/files');
+  check('切换项目后 /api/files 根跟随', files.data.path === path.resolve(extraDir) && Array.isArray(files.data.children), files.data.path);
+
+  const created = await api('POST', '/api/file/create', { path: `${extraDir}\\hello.txt`, kind: 'file' });
+  check('远程/本地新建文件接口', created.status === 200);
+  const written = await api('POST', '/api/file', { path: `${extraDir}\\hello.txt`, content: 'hello 世界\n' });
+  check('写入文件', written.status === 200 && written.data.bytes > 0);
+  const readBack = await api('GET', `/api/file?path=${encodeURIComponent(`${extraDir}\\hello.txt`)}`);
+  check('读取文件原文', readBack.data.content === 'hello 世界\n', JSON.stringify(readBack.data.content));
+  const outline = await api('GET', `/api/file/outline?path=${encodeURIComponent(`${appRoot}\\src\\renderer\\views\\editorView.js`)}`);
+  check('大纲接口（含成员赋值修复后仍可用）', outline.status === 200 && outline.data.items.length > 0, `items=${outline.data.items.length}`);
+
+  // 新项目讨论隔离
+  const newDisc = await api('POST', '/api/discussions', { title: '隔离测试', projectId: opened.data.activeId });
+  check('新项目创建讨论归属正确', newDisc.status === 200 && newDisc.data.projectId === opened.data.activeId);
+  const otherDisc = await api('GET', `/api/discussions?projectId=${encodeURIComponent(appRoot)}`);
+  check('其它项目讨论列表隔离', otherDisc.data.every((item) => item.projectId === appRoot), `count=${otherDisc.data.length}`);
+
+  // 模型域：空 → 新建 → 启停 → 连通性测试（快速失败）→ 删除
+  const models0 = await api('GET', '/api/models');
+  check('GET /api/models 初始为空', Array.isArray(models0.data) && models0.data.length === 0);
+  const providers = await api('GET', '/api/model-providers');
+  check('服务商预设列表', Array.isArray(providers.data) && providers.data.length >= 5);
+  const saved = await api('POST', '/api/models', { provider: 'custom', baseUrl: 'http://127.0.0.1:1/v1', apiKey: 'sk-test', model: 'deepseek-v4-flash', displayName: 'DeepSeek-V4-Flash' });
+  check('POST /api/models 新建', saved.status === 200 && saved.data.id && saved.data.enabled === true, saved.data.id);
+  const toggled = await api('POST', `/api/models/${saved.data.id}/toggle`, {});
+  check('模型启停切换', toggled.status === 200 && toggled.data.enabled === false);
+  const tested = await api('POST', `/api/models/${saved.data.id}/test`, {});
+  check('模型连通性测试返回结构', tested.status === 200 && typeof tested.data.ok === 'boolean' && !!tested.data.message, tested.data.message);
+  const removed = await api('POST', `/api/models/${saved.data.id}/delete`, {});
+  check('删除模型', removed.status === 200 && removed.data.deleted === true);
+
+  // 远程连接失败可读错误（127.0.0.1:1 拒绝连接）
+  const remoteFail = await api('POST', '/api/projects/connectRemote', { host: '127.0.0.1', port: 1, user: 'nobody', authType: 'password', password: 'x', root: '.' });
+  check('远程连接失败返回可读错误（不崩）', remoteFail.status === 400 && /SSH|超时|失败|退出/.test(remoteFail.data.error), `${remoteFail.status} ${remoteFail.data.error}`);
+
+  // 关闭其他 / 关闭到 0 个项目
+  const closeOthers = await api('POST', `/api/projects/${encodeURIComponent(opened.data.activeId)}/closeOthers`, {});
+  check('关闭其他项目只保留当前', closeOthers.data.openIds.length === 1 && closeOthers.data.openIds[0] === opened.data.activeId);
+  const closedAll = await api('POST', `/api/projects/${encodeURIComponent(opened.data.activeId)}/close`, {});
+  check('关闭到 0 个项目', closedAll.data.openIds.length === 0 && closedAll.data.activeId === null);
+  const emptyFiles = await api('GET', '/api/files');
+  check('无项目时 /api/files 返回空树', emptyFiles.status === 200 && emptyFiles.data.children.length === 0 && emptyFiles.data.path === '');
+  const badFile = await api('GET', '/api/file?path=x');
+  check('无项目时读写返回可读 400', badFile.status === 400 && /未打开/.test(badFile.data.error), badFile.data.error);
+} catch (error) {
+  console.error('探针异常:', error);
+  failed += 1;
+} finally {
+  child.kill();
+  setTimeout(() => {
+    try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch { /* Windows 文件占用忽略 */ }
+    try { fs.rmSync(extraDir, { recursive: true, force: true }); } catch { /* 忽略 */ }
+    console.log(`\n==== 汇总: pass=${passed} fail=${failed} ====`);
+    process.exit(failed ? 1 : 0);
+  }, 300);
+}

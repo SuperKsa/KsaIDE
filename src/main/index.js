@@ -1,9 +1,9 @@
 // Electron 主进程入口：创建主窗口、拉起 core-host 子进程、接通 IPC 骨干
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog } = require('electron');
 const { fork } = require('node:child_process');
 const path = require('node:path');
-const fs = require('node:fs');
 const { ipcChannels } = require('./ipcChannels');
+const { captureScreenshotIfRequested } = require('./screenshot');
 
 let mainWindow;
 let coreHost;
@@ -15,11 +15,13 @@ function createMainWindow() {
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 800,
+    minWidth: 960,
+    minHeight: 600,
     frame: false, // 标题栏自绘：窗口不带系统边框，留白由 renderer 绘制
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
-      sandbox: false, // preload 需 require 本目录的通道常量表
+      sandbox: false, // preload 需 require 本目录的通道常量表与 electron 模块
     },
   });
   mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
@@ -44,6 +46,22 @@ function startCoreHost() {
   });
 }
 
+// 系统文件对话框（渲染层经 invoke 调用）：目录单选 / 文件多选
+function wireDialogIpc() {
+  ipcMain.handle(ipcChannels.pickFolder, async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: '打开文件夹', properties: ['openDirectory'],
+    });
+    return result.canceled ? null : result.filePaths[0];
+  });
+  ipcMain.handle(ipcChannels.pickFiles, async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: '选择文件', properties: ['openFile', 'multiSelections'],
+    });
+    return result.canceled ? [] : result.filePaths;
+  });
+}
+
 function wireIpc() {
   // renderer 声明就绪：补发它加载前已到达的 core 消息，消除启动竞态
   ipcMain.on(ipcChannels.rendererReady, () => {
@@ -64,43 +82,12 @@ function wireIpc() {
   });
 }
 
-// M1 验收辅助：SOLO_SCREENSHOT=1 时启动数秒后抓整窗截图存档并退出（仅验收用，不进常规启动路径）
-function captureScreenshotIfRequested() {
-  if (process.env.SOLO_SCREENSHOT !== '1') return;
-  // 截图模式下把窗口置顶并聚焦：被其他窗口遮挡时 Chromium 会跳过绘制，抓到空图
-  mainWindow.setAlwaysOnTop(true);
-  mainWindow.focus();
-  setTimeout(() => {
-    mainWindow.webContents.capturePage().then((image) => {
-      const png = image.toPNG();
-      const size = image.getSize();
-      const output = path.join(__dirname, '..', '..', 'docs', 'screenshots', 'm1-layout.png');
-      fs.mkdirSync(path.dirname(output), { recursive: true });
-      fs.writeFileSync(output, png);
-      console.log(`[main] 截图已保存 ${output} 尺寸=${size.width}x${size.height} 字节=${png.length}`);
-      // 补拍：点开“团队”上弹面板，验证上弹衔接（同属验收取证）
-      mainWindow.webContents
-        .executeJavaScript(`document.querySelector('.task-status-row .solo-statusbar-seg').click(); true`)
-        .then(() =>
-          setTimeout(() => {
-            mainWindow.webContents.capturePage().then((popupImage) => {
-              const popupPng = popupImage.toPNG();
-              const popupOutput = path.join(__dirname, '..', '..', 'docs', 'screenshots', 'm1-popup.png');
-              fs.writeFileSync(popupOutput, popupPng);
-              console.log(`[main] 截图已保存 ${popupOutput} 字节=${popupPng.length}`);
-              app.exit(0);
-            });
-          }, 400)
-        );
-    });
-  }, 2500); // 按验收要求：启动后 2.5 秒抓图
-}
-
 app.whenReady().then(() => {
   createMainWindow();
   wireIpc();
+  wireDialogIpc();
   startCoreHost();
-  captureScreenshotIfRequested();
+  captureScreenshotIfRequested(mainWindow);
 });
 
 app.on('window-all-closed', () => {

@@ -1,5 +1,5 @@
-// 渲染层预载：只暴露两个公共出入函数，不把 ipcRenderer 本体交给页面
-const { contextBridge, ipcRenderer } = require('electron');
+// 渲染层预载：暴露最小公共出入口，不把 ipcRenderer 本体交给页面
+const { contextBridge, ipcRenderer, clipboard, shell, webFrame } = require('electron');
 const { ipcChannels } = require('./ipcChannels');
 
 contextBridge.exposeInMainWorld('soloBridge', {
@@ -29,4 +29,14 @@ contextBridge.exposeInMainWorld('soloBridge', {
   windowForceClose: () => {
     ipcRenderer.send(ipcChannels.windowForceClose);
   },
+  // 系统文件对话框（目录单选 / 文件多选）
+  pickFolder: () => ipcRenderer.invoke(ipcChannels.pickFolder),
+  pickFiles: () => ipcRenderer.invoke(ipcChannels.pickFiles),
+  // 剪贴板、资源管理器定位、系统浏览器与整界面缩放（preload 内 electron 模块直接完成）
+  clipboardRead: () => clipboard.readText(),
+  clipboardWrite: (text) => clipboard.writeText(String(text)),
+  showItemInFolder: (target) => shell.showItemInFolder(target),
+  openExternal: (url) => shell.openExternal(url),
+  setZoomFactor: (factor) => webFrame.setZoomFactor(factor),
+  getZoomFactor: () => webFrame.getZoomFactor(),
 });

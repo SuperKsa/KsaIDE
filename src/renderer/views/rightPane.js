@@ -1,7 +1,6 @@
-// 右列装配：.right-main = [编辑器列(文件 TAB+编辑区) | 侧栏拖拽条 | 资源管理器侧栏(TAB+树/SCM+大纲+时间线)]
-//            下方 = 终端拖拽条 + .terminal-section（内容 + 右侧垂直终端 TAB）
-// 对外挂载签名 createRightPane({ store, actions }) 不变（store/actions = appStore）；
-// 右列自身状态走 rightStore（core 地址由 appStore 的 coreLan 转接），各子视图自己订阅
+// 右列装配：.pane-right = 编辑工作区（编辑器列 + 侧栏拖拽条 + 右侧栏 + 终端拖拽条 + 终端区）| 设置视图
+// 全部 TAB（文件 / 侧栏 / 终端 / 右侧顶部 编辑器·设置）复用统一 tabRow 控件
+// 项目切换：监听 appStore 激活项目变化，重置并加载右列该项目数据（文件树 / git / 终端）
 (function () {
   const ui = window.soloUi;
   const views = window.soloViews;
@@ -13,28 +12,59 @@
     { id: 'scm', label: '源代码管理', iconName: 'git' },
   ];
 
+  const showNotice = (title, message) => {
+    ui.createModal({ title, content: message, actions: [{ label: '知道了', kind: 'primary' }] }).open();
+  };
+
   views.createRightPane = ({ store, actions }) => {
     const right = window.soloStores.rightStore;
     const rightStore = right.store;
     const rightActions = right.actions;
+    const appActions = store && store.get ? actions : null;
 
     const el = ui.el('section', 'pane pane-right');
+    const workspaceEl = ui.el('div', 'right-workspace');
     const rightMain = ui.el('div', 'right-main');
 
-    // —— 编辑器列：文件 TAB 行（去掉 git 按钮）+ 编辑区（Monaco / 媒体预览 / 空态） ——
+    // —— 编辑器列：文件 TAB 行（统一控件：图标/关闭/固定/拖动/右键菜单）+ 编辑区 ——
     const editorColumn = ui.el('div', 'editor-column');
     const fileTabBar = ui.el('div', 'file-tabbar');
     const fileTabs = ui.createTabRow({
+      direction: 'horizontal',
       className: 'file-tabs',
-      onSelect: rightActions.switchFile,
-      onClose: rightActions.closeFile,
+      variant: 'file',
+      onSelect: (id) => rightActions.switchFile(id),
+      onClose: (id) => rightActions.closeFile(id),
+      onReorder: (from, to) => rightActions.reorderFiles(from, to),
+      onContextMenu: (tab, event) => {
+        const state = rightStore.get();
+        const pinned = state.pinnedIds.includes(tab.id);
+        const items = [
+          { label: '关闭当前', onClick: () => rightActions.closeFile(tab.id) },
+          { label: '关闭其他', onClick: () => rightActions.closeOtherFiles(tab.id) },
+          { separator: true },
+          { label: '复制路径', icon: ui.icons.copy, onClick: () => rightActions.copyPath(tab.id) },
+          { label: '复制相对路径', onClick: () => rightActions.copyRelativePath(tab.id) },
+          { label: '添加到对话', onClick: () => appActions.addToComposer('fileRef', { path: tab.id, title: tab.title }) },
+          { separator: true },
+          { label: pinned ? '取消固定' : '固定', checked: pinned, onClick: () => rightActions.togglePin(tab.id) },
+          {
+            label: '打开文件位置(电脑文件夹)',
+            icon: ui.icons.folderOpen,
+            onClick: () => {
+              if (!rightActions.revealInFileManager(tab.id)) showNotice('打开文件位置', '远程项目文件位于远程主机，无法在本地资源管理器中定位。');
+            },
+          },
+        ];
+        ui.showContextMenu({ x: event.clientX, y: event.clientY, items });
+      },
     });
     fileTabBar.appendChild(fileTabs.el);
     const editorHost = ui.el('div', 'editor-host');
     editorColumn.append(fileTabBar, editorHost);
     views.createEditorView({ store: rightStore, actions: rightActions, mount: editorHost });
 
-    // —— 侧栏拖拽条（改 .right-sidebar 宽） ——
+    // —— 侧栏拖拽条（改 .right-sidebar 宽）——
     const sidebarResizer = views.createResizer({
       className: 'resizer resizer--sidebar',
       axis: 'x',
@@ -44,18 +74,16 @@
       onResize: rightActions.resizeSidebar,
     });
 
-    // —— 右侧栏：TAB 行（资源管理器 / 源代码管理）→ 内容 → 大纲 / 时间线 ——
+    // —— 右侧栏：统一侧栏 TAB（资源管理器 / 源代码管理）→ 内容 → 大纲 / 时间线 ——
     const sidebar = ui.el('aside', 'right-sidebar');
     const sidebarTabs = ui.el('div', 'sidebar-tabs');
-    const tabEls = {};
-    sidebarTabDefs.forEach((def) => {
-      const tabEl = ui.el('button', 'sidebar-tab');
-      tabEl.dataset.sidebarTab = def.id;
-      tabEl.append(ui.icon(ui.icons[def.iconName], 13), ui.el('span', 'sidebar-tab-label', def.label));
-      tabEl.addEventListener('click', () => rightActions.switchSidebarTab(def.id));
-      tabEls[def.id] = tabEl;
-      sidebarTabs.appendChild(tabEl);
+    const sidebarTabRow = ui.createTabRow({
+      direction: 'horizontal',
+      className: 'sidebar-tabrow',
+      variant: 'line',
+      onSelect: (id) => rightActions.switchSidebarTab(id),
     });
+    sidebarTabs.appendChild(sidebarTabRow.el);
 
     const explorerPanel = views.createExplorerPanel({ store: rightStore, actions: rightActions });
     const sidebarLower = ui.el('div', 'sidebar-lower');
@@ -85,31 +113,68 @@
     });
     const terminalBody = ui.el('div', 'terminal-body');
     const terminalContent = ui.el('div', 'terminal-content');
-    const terminalTabs = ui.el('div', 'terminal-tabs'); // 右侧垂直 TAB 列
     views.createTerminalView({ store: rightStore, actions: rightActions, mount: terminalContent });
-    terminalBody.append(terminalContent, terminalTabs);
+    const terminalTabs = ui.createTabRow({
+      direction: 'vertical',
+      className: 'terminal-tabs',
+      variant: 'terminal',
+      showCreate: true,
+      createIcon: 'plus',
+      createTitle: '新建终端',
+      onSelect: (id) => rightActions.switchTerminal(id),
+      onClose: (id) => rightActions.closeTerminal(id),
+      onCreate: () => rightActions.createTerminal(),
+    });
+    terminalBody.append(terminalContent, terminalTabs.el);
     terminalSection.append(terminalTitle.el, terminalBody);
 
-    el.append(rightMain, terminalResizer.el, terminalSection);
+    workspaceEl.append(rightMain, terminalResizer.el, terminalSection);
 
-    // appStore → 右列：core 的局域网地址是右列一切请求的入口
-    store.subscribe((state) => rightActions.setLan(state.coreLan));
+    // —— 设置视图（右侧顶部【设置】TAB 激活时显示，覆盖工作区）——
+    const settingsPanel = views.createSettingsPanel({ store, actions, selectors: window.soloStores.appStore.selectors });
 
-    // —— 渲染：字段级对比，监控秒级刷新不引起文件树/终端 TAB 重绘 ——
+    el.append(workspaceEl, settingsPanel.el);
+
+    // appStore → 右列：core 地址、项目切换、右侧主视图切换
+    let lastProjectKey = '__init__';
+    let prevMainView = null;
+    store.subscribe((state) => {
+      rightActions.setLan(state.coreLan);
+      const project = state.activeProject ? { id: state.activeProject.id, root: state.activeProject.root, kind: state.activeProject.kind } : null;
+      const projectKey = project ? `${project.id}|${project.root}|${project.kind}` : '';
+      if (projectKey !== lastProjectKey) {
+        lastProjectKey = projectKey;
+        rightActions.setProject(project);
+      }
+      if (state.rightMainView !== prevMainView) {
+        prevMainView = state.rightMainView;
+        const settingsActive = state.rightMainView === 'settings';
+        workspaceEl.classList.toggle('right-workspace--hidden', settingsActive);
+        settingsPanel.el.classList.toggle('settings-view--visible', settingsActive);
+      }
+    });
+
+    // —— 右列渲染：字段级对比，监控秒级刷新不引起文件树/TAB 重绘 ——
     let prev = {};
     rightStore.subscribe((state) => {
-      if (state.openFiles !== prev.openFiles || state.activeFileId !== prev.activeFileId || state.dirtyIds !== prev.dirtyIds) {
+      if (state.openFiles !== prev.openFiles || state.activeFileId !== prev.activeFileId
+        || state.dirtyIds !== prev.dirtyIds || state.pinnedIds !== prev.pinnedIds) {
         fileTabs.setTabs(
           state.openFiles.map((file) => ({
             id: file.id,
             title: state.dirtyIds.includes(file.id) ? `${file.title} ●` : file.title,
+            icon: ui.fileIconFor(file.title, 12),
             closeable: true,
+            pinned: state.pinnedIds.includes(file.id),
           })),
           state.activeFileId
         );
       }
-      if (state.sidebarTab !== prev.sidebarTab) {
-        Object.entries(tabEls).forEach(([id, tabEl]) => tabEl.classList.toggle('sidebar-tab--active', id === state.sidebarTab));
+      if (state.sidebarTab !== prev.sidebarTab || prev.sidebarTab === undefined) {
+        sidebarTabRow.setTabs(
+          sidebarTabDefs.map((def) => ({ id: def.id, title: def.label, icon: ui.icon(ui.icons[def.iconName], 12) })),
+          state.sidebarTab
+        );
       }
       if (state.sidebarWidth !== prev.sidebarWidth) sidebar.style.width = `${state.sidebarWidth}px`;
       if (state.terminalHeight !== prev.terminalHeight) terminalSection.style.height = `${state.terminalHeight}px`;
@@ -118,27 +183,10 @@
         terminalTitle.setRight(`windows · CPU ${cpu}% · 内存 ${gb(memUsed)}/${gb(memTotal)}`);
       }
       if (state.terminals !== prev.terminals || state.activeTerminalId !== prev.activeTerminalId) {
-        terminalTabs.innerHTML = '';
-        state.terminals.forEach((terminal) => {
-          const tabEl = ui.el('div', `vtab${terminal.id === state.activeTerminalId ? ' vtab--active' : ''}`);
-          tabEl.appendChild(ui.el('span', 'vtab-title', terminal.title));
-          const closeEl = ui.el('button', 'vtab-close');
-          closeEl.appendChild(ui.icon(ui.icons.close, 8));
-          closeEl.title = `关闭 ${terminal.title}`;
-          closeEl.addEventListener('click', (event) => {
-            event.stopPropagation();
-            rightActions.closeTerminal(terminal.id);
-          });
-          tabEl.appendChild(closeEl);
-          tabEl.addEventListener('click', () => rightActions.switchTerminal(terminal.id));
-          terminalTabs.appendChild(tabEl);
-        });
-        // 新建终端按钮挂在 TAB 列尾
-        const addEl = ui.el('button', 'vtab-add');
-        addEl.appendChild(ui.icon(ui.icons.plus, 10));
-        addEl.title = '新建终端';
-        addEl.addEventListener('click', () => rightActions.createTerminal());
-        terminalTabs.appendChild(addEl);
+        terminalTabs.setTabs(
+          state.terminals.map((terminal) => ({ id: terminal.id, title: terminal.title, closeable: true })),
+          state.activeTerminalId
+        );
       }
       prev = state;
     });

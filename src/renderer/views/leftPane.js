@@ -1,5 +1,5 @@
-// 左列：①讨论标题 TAB 行（真实讨论：新建 / 切换 / 双击·右键重命名 / 拖动换位）
-// ②消息活动流 + 子会议卡片 ③子会议详情态（左列内，带返回）④任务状态行+上弹面板 ⑤发送框
+// 左列：①讨论标题 TAB（统一 TAB 组件：新建 / 切换 / 双击重命名 / 右键菜单闭环 / 拖动换位）
+// ②消息流 + loading 覆盖 / 无项目空态 ③子会议详情态 ④任务状态行+上弹面板 ⑤发送框
 (function () {
   const ui = window.soloUi;
   const views = window.soloViews;
@@ -8,19 +8,33 @@
     const el = ui.el('section', 'pane pane-left');
 
     const discussionTabs = ui.createTabRow({
+      direction: 'horizontal',
       className: 'discussion-tabs',
+      variant: 'title',
       showCreate: true,
+      createIcon: 'plus',
       createTitle: '新建讨论',
-      onSelect: actions.switchDiscussion,
-      onClose: actions.closeDiscussion,
-      onCreate: actions.addDiscussion,
-      onReorder: actions.reorderDiscussions,
+      onSelect: (id) => actions.switchDiscussion(id),
+      onClose: (id) => actions.closeDiscussion(id),
+      onCreate: () => actions.addDiscussion(),
+      onReorder: (from, to) => actions.reorderDiscussions(from, to),
+      onContextMenu: (tab, event) => {
+        const open = selectors.visibleDiscussions(store.get());
+        ui.showContextMenu({
+          x: event.clientX,
+          y: event.clientY,
+          items: [
+            { label: '关闭当前', disabled: open.length <= 1, onClick: () => actions.closeDiscussion(tab.id) },
+            { label: '关闭其他', disabled: open.length <= 1, onClick: () => actions.closeOtherDiscussions(tab.id) },
+            { label: '重命名', onClick: () => promptRename(tab.id) },
+          ],
+        });
+      },
+      onDoubleClick: (tab) => promptRename(tab.id),
     });
 
-    // 可见讨论（TAB 索引 → 讨论实体），随每次重渲染刷新
-    let visibleTabs = [];
-    const promptRename = (index) => {
-      const discussion = visibleTabs[index];
+    const promptRename = (id) => {
+      const discussion = store.get().discussions.find((item) => item.id === id);
       if (!discussion) return;
       const input = ui.el('input', 'msg-edit-input');
       input.value = discussion.title;
@@ -32,34 +46,49 @@
       modal.open();
       input.select();
     };
-    // 双击 / 右键 → 重命名：事件委托挂在 tabRow 容器上，tab 重渲染不丢监听
-    const tabIndexOf = (target) => Array.from(discussionTabs.el.querySelectorAll('.solo-tab')).indexOf(target);
-    discussionTabs.el.addEventListener('dblclick', (event) => {
-      const tab = event.target.closest('.solo-tab');
-      if (tab) promptRename(tabIndexOf(tab));
-    });
-    discussionTabs.el.addEventListener('contextmenu', (event) => {
-      const tab = event.target.closest('.solo-tab');
-      if (!tab) return;
-      event.preventDefault();
-      promptRename(tabIndexOf(tab));
-    });
 
     const stream = views.createDiscussionStream({ store, actions, selectors });
     const detail = views.createSubmeetingDetail({ store, actions, selectors });
     const taskStatusRow = views.createTaskStatusRow({ store, actions, selectors });
     const sendBox = views.createSendBox({ store, actions, selectors });
 
-    el.append(discussionTabs.el, stream.el, detail.el, taskStatusRow.el, sendBox.el);
+    // 消息流宿主：loading 覆盖层与无项目空态盖在消息流上方（内容区立即有 loading 反馈）
+    const streamHost = ui.el('div', 'stream-host');
+    const loadingEl = ui.el('div', 'pane-loading');
+    loadingEl.append(ui.el('span', 'loading-spinner'), ui.el('span', 'loading-text', '正在加载对话…'));
+    const noProjectEl = ui.el('div', 'pane-empty');
+    noProjectEl.append(
+      ui.el('div', 'pane-empty-title', '未打开项目'),
+      ui.el('div', 'pane-empty-hint', '点击标题栏左上角 + 打开文件夹或连接远程主机')
+    );
+    streamHost.append(stream.el, loadingEl, noProjectEl);
 
+    el.append(discussionTabs.el, streamHost, detail.el, taskStatusRow.el, sendBox.el);
+
+    let prev = {};
     store.subscribe((state) => {
-      visibleTabs = selectors.visibleDiscussions(state);
-      discussionTabs.setTabs(
-        visibleTabs.map((discussion) => ({ id: discussion.id, title: discussion.title, closeable: true })),
-        state.activeDiscussionId
-      );
-      // 子会议详情态：消息流让位（详情态自带返回）
-      stream.el.classList.toggle('stream-wrap--hidden', !!state.activeSubmeetingId);
+      // 左列宽度：拖拽实时落盘；同步 CSS 变量供标题栏左段等宽跟随
+      if (state.leftWidth !== prev.leftWidth) {
+        el.style.width = `${state.leftWidth}px`;
+        document.documentElement.style.setProperty('--pane-left-width', `${state.leftWidth}px`);
+      }
+      if (state.discussions !== prev.discussions || state.activeDiscussionId !== prev.activeDiscussionId || state.activeProjectId !== prev.activeProjectId) {
+        const visible = selectors.visibleDiscussions(state);
+        discussionTabs.setTabs(
+          visible.map((discussion) => ({ id: discussion.id, title: discussion.title, closeable: true })),
+          state.activeDiscussionId
+        );
+      }
+      if (state.activeSubmeetingId !== prev.activeSubmeetingId) {
+        stream.el.classList.toggle('stream-wrap--hidden', !!state.activeSubmeetingId);
+      }
+      const noProject = !state.activeProjectId;
+      noProjectEl.classList.toggle('pane-empty--visible', noProject);
+      const hasActive = !!state.activeDiscussionId;
+      const loading = !noProject && (state.discussionsLoading || state.messagesLoading || (hasActive && !state.messages[state.activeDiscussionId]));
+      loadingEl.classList.toggle('pane-loading--visible', !!loading);
+      discussionTabs.el.classList.toggle('discussion-tabs--disabled', noProject);
+      prev = state;
     });
 
     return { el };

@@ -1,10 +1,9 @@
 // 讨论消息活动流（Trae 风格）：消息 / 步骤组 / 审批 / 会议卡片按时间合流，高密度暗色
-// - 用户消息：右对齐气泡 .msg-user-bubble（悬停操作 + 右键菜单：撤回 / 编辑重发；撤回占位可重编辑）
-// - AI / 总监 / agent：左对齐 .ai-block（.ai-head 角色图标+角色名+时间，.ai-body 正文）
-// - 执行步骤（speaker==='core' 且 meta.stepKind）：.step-row[data-step-kind] + 连续步骤折叠分组
-// - 旧会话活动消息（core 无 meta）：muted 活动行 .activity-row
-// - 审批卡片 .approval-card；子会议 / 会议卡片走 views.createMeetingCard（.run-card）
-// - 卡片按实体 id 复用并原地更新：会议节拍刷新不丢输入焦点；切换讨论贴底、阅读中保持位置
+// - 用户消息：右对齐气泡（导入消息不提供撤回/编辑重发）
+// - AI / 总监：Markdown 渲染（ui.markdown，不解析原始 HTML）
+// - 系统通知 / 内部思考：折叠占位，点击展开原文（同样 Markdown 渲染）
+// - 执行步骤：连续步骤折叠分组；带 rawText 的步骤展开时懒渲染原文
+// - 选中文字：浮动【添加到对话】按钮，点击进入发送框引用
 (function () {
   const ui = window.soloUi;
   const views = window.soloViews;
@@ -17,7 +16,6 @@
     denied: { text: '已拒绝', kind: 'danger' },
   };
   const timeText = (ts) => new Date(ts).toTimeString().slice(0, 5);
-  // 步骤消息判定：agentRuntime 落盘的 core 消息带 meta.stepKind
   const isStepMessage = (message) => message.speaker === 'core' && !!(message.meta && message.meta.stepKind);
 
   views.createDiscussionStream = ({ store, actions, selectors }) => {
@@ -26,26 +24,12 @@
     const listEl = ui.el('div', 'solo-list message-list');
     el.append(listEl, emptyHint);
 
-    // 步骤分组折叠态：按组首消息 id 记忆（重渲染后保留）
     const collapsedGroups = new Set();
-    // 卡片注册表：key → { kind, el, payload, widget?, fingerprint? }
     const cards = new Map();
+    const rawStore = new Map(); // messageId → 折叠原文（步骤/系统通知展开时懒渲染）
     let lastDiscussionId = null;
 
-    // —— 右键菜单（与文件树同款 .solo-menu）：仅用户消息弹出 ——
-    let menuEl = null;
-    const closeMenu = () => {
-      if (menuEl) {
-        menuEl.remove();
-        menuEl = null;
-      }
-    };
-    document.addEventListener('click', closeMenu);
-    document.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape') closeMenu();
-    });
-
-    // 编辑重发 / 撤回后重编辑：模态改内容，确认即 POST reEdit（原件撤回、内容重发为新消息）
+    // —— 右键菜单：用户消息（导入消息只读）——
     const openEditModal = (message) => {
       const input = ui.el('textarea', 'msg-edit-input');
       input.rows = 4;
@@ -58,27 +42,11 @@
       modal.open();
     };
 
-    const showMenu = (event, message) => {
-      closeMenu();
+    const showMessageMenu = (event, message) => {
       const entries = [];
-      if (message.status === 'sent') entries.push({ label: '撤回', danger: true, run: () => actions.withdrawMessage(message.id) });
-      entries.push({ label: '编辑重发', run: () => openEditModal(message) });
-      const menu = ui.el('div', 'solo-menu');
-      entries.forEach((entry) => {
-        const itemEl = ui.el('div', `solo-menu-item${entry.danger ? ' solo-menu-item--danger' : ''}`, entry.label);
-        itemEl.addEventListener('click', () => {
-          closeMenu();
-          entry.run();
-        });
-        menu.appendChild(itemEl);
-      });
-      menu.style.left = `${event.clientX}px`;
-      menu.style.top = `${event.clientY}px`;
-      document.body.appendChild(menu);
-      menuEl = menu;
-      const rect = menu.getBoundingClientRect();
-      if (rect.right > window.innerWidth - 4) menu.style.left = `${window.innerWidth - rect.width - 4}px`;
-      if (rect.bottom > window.innerHeight - 4) menu.style.top = `${window.innerHeight - rect.height - 4}px`;
+      if (message.status === 'sent') entries.push({ label: '撤回', danger: true, onClick: () => actions.withdrawMessage(message.id) });
+      entries.push({ label: '编辑重发', onClick: () => openEditModal(message) });
+      ui.showContextMenu({ x: event.clientX, y: event.clientY, items: entries });
     };
 
     listEl.addEventListener('contextmenu', (event) => {
@@ -88,10 +56,10 @@
       if (!entry || entry.kind !== 'message' || entry.payload.role !== 'user') return;
       if (entry.payload.meta && entry.payload.meta.imported) return; // 外部会话数据导入的消息不提供撤回/重编辑
       event.preventDefault();
-      showMenu(event, entry.payload);
+      showMessageMenu(event, entry.payload);
     });
 
-    // 步骤相关交互（事件委托）：组头折叠整组；步骤行展开完整 detail
+    // —— 步骤组交互：组头折叠整组；步骤行展开完整 detail（带 rawText 的懒渲染）——
     listEl.addEventListener('click', (event) => {
       const groupHead = event.target.closest('.step-group-head');
       if (groupHead) {
@@ -110,7 +78,58 @@
       if (row) {
         const expanded = row.classList.toggle('step-row--expanded');
         row.dataset.expanded = expanded ? '1' : '0';
+        if (expanded && row.dataset.hasRaw === '1' && row.dataset.rendered !== '1') {
+          const detail = row.querySelector('.step-detail');
+          if (detail) detail.replaceChildren(ui.markdown.render(rawStore.get(row.dataset.stepId) || ''));
+          row.dataset.rendered = '1';
+        }
       }
+    });
+
+    // —— 选中文字浮动按钮【添加到对话】——
+    const floatEl = ui.el('div', 'selection-float');
+    const floatBtn = ui.el('button', 'selection-float-btn', '添加到对话');
+    floatEl.appendChild(floatBtn);
+    floatEl.style.display = 'none';
+    document.body.appendChild(floatEl);
+    let floatPayload = '';
+
+    const hideFloat = () => {
+      floatEl.style.display = 'none';
+      floatPayload = '';
+    };
+    const showFloatForSelection = () => {
+      const selection = window.getSelection();
+      if (!selection || selection.isCollapsed || !selection.rangeCount) { hideFloat(); return; }
+      const text = selection.toString();
+      if (!text.trim()) { hideFloat(); return; }
+      const range = selection.getRangeAt(0);
+      const anchor = range.commonAncestorContainer;
+      const anchorEl = anchor.nodeType === 1 ? anchor : anchor.parentElement;
+      if (!anchorEl || !listEl.contains(anchorEl)) { hideFloat(); return; }
+      const rect = range.getBoundingClientRect();
+      if (!rect || (!rect.width && !rect.height)) { hideFloat(); return; }
+      floatPayload = text;
+      floatEl.style.display = 'flex';
+      const floatRect = floatEl.getBoundingClientRect();
+      let left = rect.left + rect.width / 2 - floatRect.width / 2;
+      left = Math.max(6, Math.min(left, window.innerWidth - floatRect.width - 6));
+      let top = rect.bottom + 6;
+      if (top + floatRect.height > window.innerHeight - 6) top = Math.max(6, rect.top - floatRect.height - 6);
+      floatEl.style.left = `${left}px`;
+      floatEl.style.top = `${top}px`;
+    };
+    listEl.addEventListener('mouseup', () => setTimeout(showFloatForSelection, 0));
+    listEl.addEventListener('scroll', hideFloat);
+    document.addEventListener('mousedown', (event) => {
+      if (!floatEl.contains(event.target)) hideFloat();
+    });
+    floatBtn.addEventListener('mousedown', (event) => event.preventDefault()); // 保持选区不丢
+    floatBtn.addEventListener('click', () => {
+      if (floatPayload.trim()) actions.addToComposer('quote', { text: floatPayload, source: '对话' });
+      hideFloat();
+      const selection = window.getSelection();
+      if (selection) selection.removeAllRanges();
     });
 
     // —— 各类型卡片构建 ——
@@ -132,7 +151,6 @@
         wrap.appendChild(bubble);
       } else {
         bubble.textContent = message.content;
-        // 外部会话数据导入的消息只读展示：不挂撤回/编辑重发操作
         if (!(message.meta && message.meta.imported)) {
           const ops = ui.el('div', 'msg-user-actions');
           const withdrawBtn = ui.el('button', 'msg-op', '撤回');
@@ -154,8 +172,40 @@
       return card;
     };
 
-    // AI / 总监 ：左对齐无大卡片边框；director 结构化分配逐行排版（【段】加粗）
+    // 系统通知行：折叠占位，点击展开自动注入的原文（Markdown 渲染）
+    const buildNoticeCard = (message) => {
+      const card = ui.el('div', 'solo-card ai-card ai-card--notice');
+      card.dataset.itemId = message.id;
+      const head = ui.el('div', 'notice-head');
+      head.append(
+        ui.icon(ui.icons.clock, 11),
+        ui.el('span', 'notice-title', '系统通知'),
+        ui.el('span', 'ai-time', timeText(message.ts))
+      );
+      const body = ui.el('div', 'notice-body');
+      body.appendChild(ui.el('div', 'notice-summary', message.content));
+      const rawEl = ui.el('div', 'notice-raw');
+      rawEl.hidden = true;
+      body.appendChild(rawEl);
+      card.append(head, body);
+      let rendered = false;
+      let expanded = false;
+      card.addEventListener('click', (event) => {
+        if (event.target.closest('a')) return;
+        expanded = !expanded;
+        card.classList.toggle('ai-card--expanded', expanded);
+        if (expanded && !rendered) {
+          rawEl.replaceChildren(ui.markdown.render(message.meta.rawText || ''));
+          rendered = true;
+        }
+        rawEl.hidden = !expanded;
+      });
+      return card;
+    };
+
+    // AI / 总监：Markdown 渲染
     const buildAiCard = (message) => {
+      if (message.meta && message.meta.kind === 'systemReminder') return buildNoticeCard(message);
       const isDirector = message.role === 'director';
       const card = ui.el('div', 'solo-card ai-card');
       card.dataset.itemId = message.id;
@@ -165,14 +215,8 @@
       avatar.appendChild(ui.icon(isDirector ? ui.icons.sparkle : ui.icons.terminal, 10));
       head.append(avatar, ui.el('span', 'ai-name', isDirector ? '产品总监' : message.speaker || 'TRAE'));
       head.appendChild(ui.el('span', 'ai-time', timeText(message.ts)));
-      const body = ui.el('div', 'ai-body');
-      if (isDirector) {
-        String(message.content || '').split('\n').forEach((line) => {
-          body.appendChild(ui.el('div', /^【.+】/.test(line) ? 'ai-seg-title' : 'ai-seg-line', line || ' '));
-        });
-      } else {
-        body.textContent = message.content;
-      }
+      const body = ui.el('div', 'ai-body md-host');
+      body.appendChild(ui.markdown.render(message.content || ''));
       card.append(head, body);
       return card;
     };
@@ -212,17 +256,22 @@
         const kind = message.meta.stepKind;
         const [title, ...rest] = String(message.content || '').split(' · ');
         const detail = rest.join(' · ');
+        const hasRaw = typeof message.meta.rawText === 'string' && message.meta.rawText.length > 0;
+        if (hasRaw) rawStore.set(message.id, message.meta.rawText);
         const row = ui.el('div', `step-row step-row--${kind}`);
         row.dataset.stepKind = kind;
         row.dataset.stepId = message.id;
         row.dataset.expanded = '0';
+        row.dataset.hasRaw = hasRaw ? '1' : '0';
         row.title = `${stepLabelByKind[kind] || kind}：${title}（点击展开 detail）`;
         const iconWrap = ui.el('span', 'step-icon');
         iconWrap.appendChild(ui.icon(ui.icons[stepIconByKind[kind] || 'dot'], 12));
         const main = ui.el('div', 'step-main');
         const line = ui.el('div', 'step-line');
         line.append(ui.el('span', 'step-title', title), ui.el('span', 'step-detail-summary', detail));
-        main.append(line, ui.el('div', 'step-detail', detail || title));
+        const detailEl = ui.el('div', 'step-detail');
+        if (!hasRaw) detailEl.textContent = detail || title;
+        main.append(line, detailEl);
         const dot = ui.el('span', 'step-status-dot');
         dot.title = message.meta.status === 'done' ? '已完成' : '执行中';
         row.append(iconWrap, main, dot);
@@ -281,7 +330,7 @@
       const key = block.key;
       let entry = cards.get(key);
       if (block.type === 'steps') {
-        const fingerprint = block.messages.map((m) => `${m.id}:${m.content}`).join('|');
+        const fingerprint = block.messages.map((m) => `${m.id}:${m.content.length}`).join('|');
         if (!entry || entry.kind !== 'steps') {
           entry = { kind: 'steps', key, el: buildStepGroup(block), fingerprint };
           cards.set(key, entry);
@@ -312,6 +361,7 @@
       let nextEl;
       if (block.type === 'approval') nextEl = buildApprovalCard(payload);
       else if (payload.role === 'user') nextEl = buildUserCard(payload);
+      else if (payload.meta && payload.meta.kind === 'systemReminder') nextEl = buildAiCard(payload);
       else if (payload.speaker === 'core') nextEl = buildActivityCard(payload);
       else nextEl = buildAiCard(payload);
       if (entry) entry.el.replaceWith(nextEl);
@@ -329,7 +379,7 @@
         ...state.approvals.map((approval) => ({ ts: approval.ts, kind: 'approval', payload: approval })),
       ].sort((a, b) => a.ts - b.ts);
 
-      // 连续步骤消息合并成组，其余各成一条
+      // 连续步骤消息合并成组（与主列原文文本块交替），其余各成一条
       const blocks = [];
       stream.forEach((item) => {
         const stepLike = item.kind === 'message' && isStepMessage(item.payload);
@@ -343,7 +393,6 @@
         }
       });
 
-      // 滚动位置在 DOM 更新前采样：切换讨论 / 贴底 → 跟新底，否则保持阅读位置
       const switched = state.activeDiscussionId !== lastDiscussionId;
       lastDiscussionId = state.activeDiscussionId;
       const atBottom = listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 32;
@@ -355,6 +404,7 @@
         if (desiredKeys.has(key)) return;
         if (entry.el && entry.el.parentNode) entry.el.remove();
         cards.delete(key);
+        rawStore.delete(key);
       });
       desired.forEach((entry, index) => {
         const current = listEl.children[index];
@@ -366,9 +416,9 @@
         listEl.scrollTop = switched || atBottom ? listEl.scrollHeight : keepScroll;
       });
 
-      const empty = desired.length === 0;
+      const empty = desired.length === 0 && !state.messagesLoading && !state.discussionsLoading;
       el.classList.toggle('stream-wrap--empty', empty);
-      emptyHint.textContent = state.discussions.length ? '暂无消息，发送第一条' : '暂无讨论，点击 + 新建';
+      emptyHint.textContent = state.activeProjectId ? '暂无消息，发送第一条' : '未打开项目';
     });
 
     return { el };

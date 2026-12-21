@@ -1,8 +1,53 @@
 // JS/TS 顶层声明大纲：function / class / interface / type / enum / const·let·var（含 export / default 前缀）
+// 第 7 轮补充：识别成员链赋值（ui.createTabRow = (...) => {} / views.createX = function ...），修复 IIFE 包装文件大纲为空
 const { tokenize } = require('./jsLexer');
-const { docBefore, textBetween, matchPair, skipAngles, readSignature, formatSig } = require('./jsTokens');
+const { docBefore, textBetween, matchPair, skipAngles, readSignature, formatSig, analyzeInitializer } = require('./jsTokens');
 const { parseMembers, parseEnum } = require('./jsMembers');
 const { readVariables } = require('./jsVariables');
+
+// 成员链赋值：ident(.ident)+ = function/箭头/值；返回赋值表达式结束后的下标（非成员赋值返回 null）
+function readMemberAssignment(tokens, source, index, items) {
+  let k = index;
+  const parts = [tokens[k].value];
+  k += 1;
+  while (tokens[k] && tokens[k].value === '.' && tokens[k + 1] && tokens[k + 1].type === 'ident') {
+    parts.push(tokens[k + 1].value);
+    k += 2;
+  }
+  if (parts.length < 2) return null;
+  if (!tokens[k] || tokens[k].value !== '=') return null;
+  const name = parts.join('.');
+  const base = { line: tokens[index].line, column: tokens[index].col, doc: docBefore(tokens, index) };
+  const initStart = k + 1;
+  const init = analyzeInitializer(tokens, source, initStart, tokens.length);
+  if (init) {
+    pushItem(items, base, name, 'function', init.endLine, init.detail);
+    return init.end;
+  }
+  // 非函数赋值：取等号右侧直到分号/括号配平/顶层换行
+  let end = initStart;
+  let depth = 0;
+  while (end < tokens.length) {
+    const token = tokens[end];
+    if (token.type === 'punct') {
+      if (['(', '[', '{'].includes(token.value)) depth += 1;
+      else if ([')', ']', '}'].includes(token.value)) {
+        if (depth === 0) break;
+        depth -= 1;
+      } else if (depth === 0 && token.value === ';') break;
+    }
+    const next = tokens[end + 1];
+    if (depth === 0 && next && next.line > token.line) {
+      const continues = token.type === 'punct' && ['=', '|', '&', '?', ':', '.', '+', '-', '*', '/'].includes(token.value);
+      if (!continues) break;
+    }
+    end += 1;
+  }
+  const raw = textBetween(source, tokens, initStart, end);
+  const detail = raw.length > 80 ? `${raw.slice(0, 80)}…` : raw;
+  pushItem(items, base, name, 'property', tokens[end - 1] ? tokens[end - 1].line : tokens[index].line, detail);
+  return end > initStart ? end : initStart;
+}
 
 const modifierWords = ['export', 'default', 'declare', 'abstract', 'async'];
 const declarationHeads = new Set(['function', 'class', 'interface', 'type', 'enum', 'const', 'let', 'var']);
@@ -57,6 +102,10 @@ function scanScope(tokens, source, start, end, items) {
     if (token.type === 'punct' && token.value === '{') { depth += 1; i += 1; continue; }
     if (token.type === 'punct' && token.value === '}') { depth -= 1; i += 1; continue; }
     if (depth > 0) { i += 1; continue; }
+    if (token.type === 'ident') {
+      const memberNext = readMemberAssignment(tokens, source, i, items);
+      if (memberNext !== null) { i = memberNext; continue; }
+    }
     const next = readDeclaration(tokens, source, i, items);
     i = next === null ? i + 1 : next;
   }
