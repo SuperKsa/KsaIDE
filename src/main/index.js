@@ -1,5 +1,5 @@
 // Electron 主进程入口：创建主窗口、拉起 core-host 子进程、接通 IPC 骨干
-const { app, BrowserWindow, ipcMain, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu } = require('electron');
 const { fork } = require('node:child_process');
 const path = require('node:path');
 const { ipcChannels } = require('./ipcChannels');
@@ -32,6 +32,8 @@ function createMainWindow() {
   mainWindow.on('close', (event) => {
     if (allowClose) return;
     event.preventDefault();
+    // 结构化关闭请求：渲染层可用它做未保存确认（旧 quitRequested 保持不变，弹层逻辑不动）
+    mainWindow.webContents.send(ipcChannels.appBeforeClose, { reason: 'close' });
     mainWindow.webContents.send(ipcChannels.quitRequested);
   });
 }
@@ -46,6 +48,12 @@ function startCoreHost() {
     deliveredCoreMessages.set(message.channel, message.payload);
     console.log(`[main] 转发 core 消息 channel=${message.channel}`);
     mainWindow.webContents.send(ipcChannels[message.channel], message.payload);
+  });
+  // 内核退出（崩溃/被杀）：只通知渲染层显示错误与重试，不自动重拉、不关窗口
+  coreHost.on('exit', (code, signal) => {
+    console.log(`[main] core-host 已退出 code=${code} signal=${signal}`);
+    deliveredCoreMessages.clear();
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(ipcChannels.coreExited, { code, signal });
   });
 }
 
@@ -79,19 +87,40 @@ function wireIpc() {
     else mainWindow.maximize();
   });
   ipcMain.on(ipcChannels.windowClose, () => mainWindow.close());
-  ipcMain.on(ipcChannels.windowForceClose, () => {
+  // 放行关闭：windowForceClose（旧渲染层）与 appCloseConfirmed（新握手）落到同一动作
+  const allowWindowClose = () => {
     allowClose = true;
     mainWindow.close();
+  };
+  ipcMain.on(ipcChannels.windowForceClose, allowWindowClose);
+  ipcMain.on(ipcChannels.appCloseConfirmed, allowWindowClose);
+  // 取消关闭：保持拦截态，等下一次关闭请求（allowClose 维持 false）
+  ipcMain.on(ipcChannels.appCloseCanceled, () => {
+    console.log('[main] 渲染层取消关闭');
   });
 }
 
-app.whenReady().then(() => {
-  createMainWindow();
-  wireIpc();
-  wireDialogIpc();
-  startCoreHost();
-  captureScreenshotIfRequested(mainWindow);
-});
+// 单实例：第二个实例只把已有窗口唤到前台后退出，避免两个 core 同时写同一 data 目录
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  });
+
+  app.whenReady().then(() => {
+    // 桌面产品不需要默认菜单：去掉英文菜单栏，同时消除 Ctrl+R 重载（会丢未保存内容）与 DevTools 快捷键
+    Menu.setApplicationMenu(null);
+    createMainWindow();
+    wireIpc();
+    wireDialogIpc();
+    startCoreHost();
+    captureScreenshotIfRequested(mainWindow);
+  });
+}
 
 app.on('window-all-closed', () => {
   app.quit();
