@@ -141,6 +141,17 @@ function createTaskOrchestrator({ store, eventBus }) {
     return cb(stored);
   }
 
+  // M5 追加（最小改动，按需）：runTeam 启动时把任务态拉到 running——单会话语义下任务态镜像主会话，
+  // 主会话可能已在跑（startSession 无边可走），改由任务迁移表选边：pending→running，completed→running 重开
+  function markTaskRunning(taskId, cb) {
+    const task = mustFind('tasks', taskId, 'task');
+    const next = taskMoves.start[task.status] || taskMoves.reopen[task.status];
+    if (!next) return cb(task); // 已是 running 等表外状态：无边即不动
+    const updated = store.update('tasks', taskId, { status: next, updatedAt: Date.now() }, echo);
+    eventBus.publish('taskUpdated', taskView(updated));
+    return cb(updated);
+  }
+
   // 初始空闲，M5 多 Agent 执行时再迁移状态
   function createAgent(input, cb) {
     const agent = { id: mkId('agent'), name: input.name, role: input.role, status: 'idle', avatar: input.avatar || '' };
@@ -171,7 +182,7 @@ function createTaskOrchestrator({ store, eventBus }) {
 
   return {
     createTask, createSession, startSession, pauseSession, resumeSession, stopSession, failSession,
-    createSubtask, advanceSubtask, createAgent, seedDemo,
+    createSubtask, advanceSubtask, createAgent, markTaskRunning, seedDemo,
     listTasks, getTask, listSessions, listAgents,
   };
 }

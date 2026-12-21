@@ -36,28 +36,35 @@ function createJsonStore() {
     return cb(value);
   }
 
+  // 集合惰性建仓：新增域服务（discussionHub 等）的集合首次读写即建，
+  // 老 store.json 无需手工迁移，四个集合操作统一走这里
+  function bucket(collection) {
+    if (!state[collection]) state[collection] = [];
+    return state[collection];
+  }
+
   function insert(collection, item, cb) {
-    state[collection].push(clone(item));
+    bucket(collection).push(clone(item));
     persist();
     return cb(clone(item));
   }
 
   function update(collection, id, patch, cb) {
-    const target = state[collection].find((item) => item.id === id);
+    const target = bucket(collection).find((item) => item.id === id);
     Object.assign(target, patch);
     persist();
     return cb(clone(target));
   }
 
   function remove(collection, id, cb) {
-    state[collection] = state[collection].filter((item) => item.id !== id);
+    state[collection] = bucket(collection).filter((item) => item.id !== id);
     persist();
     return cb(id);
   }
 
   function query(collection, predicate, cb) {
     const match = predicate || (() => true); // 不传谓词即取全量
-    return cb(state[collection].filter(match).map(clone));
+    return cb(bucket(collection).filter(match).map(clone));
   }
 
   return { get, set, insert, update, remove, query };

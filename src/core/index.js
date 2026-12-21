@@ -2,6 +2,10 @@
 const { createEventBus } = require('./eventBus');
 const { createJsonStore } = require('./jsonStore');
 const { createTaskOrchestrator } = require('./taskOrchestrator');
+const { createDiscussionHub } = require('./services/discussionHub');
+const { createAgentRuntime } = require('./services/agentRuntime');
+const { createApprovalHub } = require('./services/approvalHub');
+const { createArtifactStore } = require('./services/artifactStore');
 const { createFileService } = require('./services/fileService');
 const { createGitService } = require('./services/gitService');
 const { createTerminalHost } = require('./services/terminalHost');
@@ -9,7 +13,15 @@ const { createSystemMonitor } = require('./services/systemMonitor');
 const { startLanServer } = require('./lanServer');
 
 const eventBus = createEventBus();
-const orchestrator = createTaskOrchestrator({ store: createJsonStore(), eventBus });
+// 编排与讨论室共用同一仓储：集合惰性建仓，各服务互不接触对方文件
+const store = createJsonStore();
+const orchestrator = createTaskOrchestrator({ store, eventBus });
+const discussionHub = createDiscussionHub({ store, eventBus });
+
+// 域服务（M5）：多 Agent 并行运行时 / 审批中心 / 产出物登记（产出物与编排同走一份 store）
+const agentRuntime = createAgentRuntime({ eventBus, orchestrator });
+const approvalHub = createApprovalHub({ eventBus });
+const artifactStore = createArtifactStore({ store, eventBus });
 
 // 域服务（M3）：全部经内核装配处接入，模块间不互引
 const fileService = createFileService();
@@ -24,12 +36,21 @@ const sendToMain = (payload) => { if (process.send) process.send(payload); };
 // 状态事件经现有 IPC 骨干转发给 renderer：main 按 ipcChannels 表查键名，当前 core→renderer
 // 只有 coreReady 一条管道，事件统一封在该管道下发；payload.event 标事件名，
 // 附带 lan 是为了维持 coreReady 通道契约（main 按 channel 缓存补发，事件可能顶替 coreReady 被补发）
-const stateEvents = ['taskCreated', 'taskUpdated', 'sessionStateChanged', 'subtaskAdvanced'];
+const stateEvents = ['taskCreated', 'taskUpdated', 'sessionStateChanged', 'subtaskAdvanced',
+  'discussionCreated', 'messageSent', 'messageWithdrawn', 'submeetingConvened', 'submeetingConcluded',
+  // M5：并行执行 / 审批 / 产出物（M5-ui 经同一下发口渲染团队·审批·产出物 TAB）
+  'agentStarted', 'agentProgress', 'agentFinished',
+  'approvalRequested', 'approvalDecided', 'approvalAutoApproved', 'artifactRegistered'];
 for (const eventName of stateEvents) {
   eventBus.subscribe(eventName, (data) => {
     sendToMain({ channel: 'coreReady', payload: { event: eventName, data, lan: lanAddress } });
   });
 }
+
+// 会话状态活动条目迁入讨论室（M2ui 本地占位按计划迁移）：落默认讨论的消息流
+eventBus.subscribe('sessionStateChanged', (session) => {
+  discussionHub.logSessionActivity(session, () => {});
+});
 
 // channel 名须与 main 的 ipcChannels 键名一致，main 据此查表转发给 renderer
 eventBus.subscribe('lanListening', (lan) => {
@@ -40,6 +61,12 @@ eventBus.subscribe('lanListening', (lan) => {
 
 // 首启种子：预置 1 条演示任务（2 个子任务 + 1 个 running session），供 UI 并行联调；
 // seeded 标记已落盘，重启不再灌入。种子先于监听执行，保证 main 缓存里最后一条 coreReady 仍是监听地址
-orchestrator.seedDemo(() => {
-  startLanServer(eventBus, orchestrator, { fileService, gitService, terminalHost, systemMonitor });
+// 讨论室种子先跑：会话活动条目要落默认讨论，种子任务的 sessionStateChanged 才有落点
+discussionHub.seed(() => {
+  orchestrator.seedDemo(() => {
+    startLanServer(eventBus, orchestrator, {
+      fileService, gitService, terminalHost, systemMonitor, discussionHub,
+      agentRuntime, approvalHub, artifactStore,
+    });
+  });
 });

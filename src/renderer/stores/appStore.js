@@ -1,30 +1,14 @@
-// 应用状态仓：M2 起以 core REST 为真值——启动全量拉取（tasks/agents/sessions），
-// onCoreEvent 的状态事件只触发增量拉取或实体合并；本地 projects 结构保留 M1 的
-// 讨论/文件/终端视图数据，M3/M4/M5 逐项替换为 core 数据源
+// 应用状态仓：以 core REST 为真值——启动全量拉取（tasks/agents/sessions/discussions），
+// onCoreEvent 的状态事件只触发增量拉取或实体合并；M4 起讨论/消息/子会议全部来自
+// discussionHub（projects 只余文件/终端等右列视图 mock，M5 起逐项替换为 core 数据源）
 (function () {
   const stores = window.soloStores;
 
-  // 项目工厂：第二个项目与运行时新增的项目 TAB 共用一套精简 mock
+  // 项目工厂：第二个项目与运行时新增的项目 TAB 共用一套精简 mock（讨论已迁 core，此处不再有讨论数据）
   const makeProject = (id, name) => {
-    const mainDiscussionId = `${id}-d1`;
-    const subDiscussionId = `${id}-d2`;
     return {
       id,
       name,
-      discussions: [
-        { id: mainDiscussionId, title: `${name} · 主讨论` },
-        { id: subDiscussionId, title: '子会议 · 需求拆解' },
-      ],
-      messages: {
-        [mainDiscussionId]: [
-          { id: `${id}-m1`, kind: 'user', title: '我', meta: '09:30', content: `${name}：按里程碑计划推进，本轮先完成布局骨架。` },
-          { id: `${id}-m2`, kind: 'agent', title: '产品总监', meta: '09:31', badge: { text: '已回复', kind: 'ok' }, content: '已拆解为 4 个子任务，讨论室与任务状态行就绪。' },
-          { id: `${id}-m3`, kind: 'submeeting', title: '子会议：范围确认', meta: '09:40', badge: { text: '已完成', kind: 'ok' }, conclusion: '本期只做布局与控件，业务逻辑留到下个里程碑接入。' },
-        ],
-        [subDiscussionId]: [
-          { id: `${id}-m4`, kind: 'submeeting', title: '子会议：验收标准', meta: '09:50', badge: { text: '进行中', kind: 'info' }, conclusion: '截图可辨认四层布局，main+core 总行数 ≤900。' },
-        ],
-      },
       task: { done: 2, total: 4, current: '布局骨架走查' },
       team: [
         { name: '架构师', role: '守门', status: '运行中' },
@@ -67,27 +51,6 @@
     {
       id: 'p1',
       name: 'Solo 复刻',
-      discussions: [
-        { id: 'd11', title: '主讨论 · 布局走查' },
-        { id: 'd12', title: '子会议 · 控件规范' },
-        { id: 'd13', title: '子会议 · 终端皮肤' },
-      ],
-      messages: {
-        d11: [
-          { id: 'm1', kind: 'user', title: '我', meta: '10:02', content: '按技术方案第 6 节把左右布局搭出来，控件全部自研，不引第三方库。' },
-          { id: 'm2', kind: 'agent', title: '架构师', meta: '10:03', badge: { text: '已回复', kind: 'ok' }, content: '目录按 ui / views / stores / styles 分层，模块间只经一级公共回调。' },
-          { id: 'm3', kind: 'submeeting', title: '子会议：紧凑主题取值', meta: '10:10', badge: { text: '已完成', kind: 'ok' }, conclusion: '基础边距 6-8px、圆角 2-3px、字号 12-13px，深色高密度、细边框分隔。' },
-          { id: 'm4', kind: 'submeeting', title: '子会议：窗口控制通道', meta: '10:15', badge: { text: '进行中', kind: 'info' }, conclusion: 'main 新增 windowMinimize / windowMaximize / windowClose 三通道并经 preload 暴露。' },
-          { id: 'm5', kind: 'agent', title: '产品总监', meta: '10:18', content: 'M2 把发送⇄停止、任务状态行、上弹面板接到 core 的真实 REST/事件上。' },
-        ],
-        d12: [
-          { id: 'm6', kind: 'user', title: '我', meta: '11:00', content: '卡片收起展开一律用图标，不要文字按钮。' },
-          { id: 'm7', kind: 'submeeting', title: '子会议：控件回调约定', meta: '11:08', badge: { text: '已完成', kind: 'ok' }, conclusion: '控件全部 onXxx 回调对外，禁止直接操作外部模块内部状态。' },
-        ],
-        d13: [
-          { id: 'm8', kind: 'submeeting', title: '子会议：终端标题栏监控', meta: '14:20', badge: { text: '进行中', kind: 'info' }, conclusion: '标题栏展示 windows · CPU 70% · 内存 23GB/24GB，M1 用静态 mock。' },
-        ],
-      },
       task: { done: 3, total: 5, current: '任务状态行上弹面板' },
       team: [
         { name: '架构师', role: '守门', status: '运行中' },
@@ -155,7 +118,6 @@
   const store = stores.createStore({
     projects,
     activeProjectId: 'p1',
-    activeDiscussionId: 'd11',
     activeFileId: 'f-html',
     activeTerminalId: 't1',
     selectedMessageId: null,
@@ -169,6 +131,12 @@
     sessions: [],
     taskDetail: null, // GET /api/tasks/:id 结果，产出物/终端计数接线点（M3/M5 补端点字段）
     activeTaskId: null, // 状态行展示的当前任务
+    // —— 讨论室（M4，discussionHub 真值）——
+    discussions: [], // 讨论列表（含已关闭，视图只显示 open）
+    messages: {}, // discussionId → message[]（活动流）
+    submeetings: {}, // discussionId → submeeting[]（详情态另存 transcript）
+    activeDiscussionId: null, // 当前讨论（加载后取第一条 = 默认讨论）
+    activeSubmeetingId: null, // 子会议详情态（左列内详情，null = 消息流）
     // —— 发送框底栏三控件（mock 选项，M5 接真实配置）——
     autoApprove: false,
     selectedAgent: 'coder',
@@ -183,19 +151,17 @@
     return next;
   };
 
-  const timeText = () => new Date().toTimeString().slice(0, 5);
-
   // —— core REST 访问（渲染层只经 lanServer，地址来自 coreReady 事件）——
   const getJson = (path) => fetch(store.get().coreLan + path).then((res) => res.json());
 
-  // 状态机操作统一 POST：真值回传由 core 事件驱动，这里只发命令
-  const postJson = (path) => {
+  // 状态机操作统一 POST：真值回传由 core 事件驱动，这里只发命令；返回解析结果供动作衔接
+  const postJson = (path, body = {}) => {
     const { coreLan } = store.get();
-    if (!coreLan) return; // core 尚未上线，无地址可发
-    fetch(coreLan + path, {
+    if (!coreLan) return Promise.resolve(null); // core 尚未上线，无地址可发
+    return fetch(coreLan + path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: '{}',
+      body: JSON.stringify(body),
     }).then((res) => res.json());
   };
 
@@ -235,36 +201,53 @@
     });
   };
 
-  // session 状态变化 → 当前讨论里的活动流条目（M4 讨论室落地前先落在本地 discussion）
-  const activityLabels = {
-    pending: '会话已创建',
-    running: '会话已启动',
-    paused: '会话已暂停',
-    completed: '会话已完成',
-    failed: '会话失败',
-    stopped: '会话已停止',
+  // —— 讨论室同步（M4）：REST 为真值，事件只触发拉取 ——
+  // 本地拖动换位的顺序在每次回读后保留：已知讨论按本地次序取 REST 新值，新讨论追加在后
+  const mergeDiscussionOrder = (local, incoming) => {
+    const ids = local.map((item) => item.id);
+    const known = incoming
+      .filter((item) => ids.includes(item.id))
+      .sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
+    const fresh = incoming.filter((item) => !ids.includes(item.id));
+    return [...known, ...fresh];
   };
 
-  const appendMessage = (entry) => {
-    const state = store.get();
-    const project = activeProject(state);
-    store.set({
-      projects: state.projects.map((item) =>
-        item.id === project.id
-          ? { ...item, messages: { ...item.messages, [state.activeDiscussionId]: [...item.messages[state.activeDiscussionId], entry] } }
-          : item
-      ),
+  const syncMessages = (discussionId) => {
+    if (!discussionId || !store.get().coreLan) return;
+    getJson(`/api/discussions/${discussionId}/messages`).then((page) => {
+      store.set({ messages: { ...store.get().messages, [discussionId]: page.items } });
     });
   };
 
-  const pushSessionActivity = (session) => {
-    appendMessage({
-      id: `activity-${session.id}-${session.status}-${Date.now()}`,
-      kind: 'activity',
-      title: activityLabels[session.status],
-      badge: { text: 'core', kind: 'info' },
-      meta: timeText(),
-      content: `会话 ${session.id} · 目标：${session.goal}`,
+  const syncSubmeetings = (discussionId) => {
+    if (!discussionId || !store.get().coreLan) return;
+    getJson(`/api/discussions/${discussionId}/submeetings`).then((items) => {
+      store.set({ submeetings: { ...store.get().submeetings, [discussionId]: items } });
+    });
+  };
+
+  // 子会议详情：带回 transcript 的完整实体，覆盖列表条目
+  const syncSubmeeting = (submeetingId) => {
+    if (!submeetingId || !store.get().coreLan) return;
+    getJson(`/api/submeetings/${submeetingId}`).then((detail) => {
+      const state = store.get();
+      store.set({
+        submeetings: { ...state.submeetings, [detail.discussionId]: (state.submeetings[detail.discussionId] || []).map((item) => (item.id === detail.id ? detail : item)) },
+      });
+    });
+  };
+
+  // 讨论列表回读：activeDiscussionId 保持有效（新建优先，否则第一条 = 默认讨论）
+  const syncDiscussions = (preferredId = null) => {
+    if (!store.get().coreLan) return;
+    getJson('/api/discussions').then((list) => {
+      const discussions = mergeDiscussionOrder(store.get().discussions, list);
+      const open = discussions.filter((item) => item.status === 'open');
+      const preferred = preferredId || store.get().activeDiscussionId;
+      const activeDiscussionId = open.some((item) => item.id === preferred) ? preferred : (open[0] ? open[0].id : null);
+      store.set({ discussions, activeDiscussionId });
+      syncMessages(activeDiscussionId);
+      syncSubmeetings(activeDiscussionId);
     });
   };
 
@@ -283,6 +266,12 @@
         null
       );
     },
+    // —— 讨论室选择器（M4）——
+    visibleDiscussions: (state) => state.discussions.filter((item) => item.status === 'open'),
+    activeDiscussion: (state) => state.discussions.find((item) => item.id === state.activeDiscussionId) || null,
+    currentMessages: (state) => state.messages[state.activeDiscussionId] || [],
+    currentSubmeetings: (state) => state.submeetings[state.activeDiscussionId] || [],
+    activeSubmeeting: (state) => (state.submeetings[state.activeDiscussionId] || []).find((item) => item.id === state.activeSubmeetingId) || null,
   };
 
   const actions = {
@@ -295,11 +284,12 @@
         actions.loadCore();
       }
     },
-    // 启动全量拉取：任务 / 团队 / 会话
+    // 启动全量拉取：任务 / 团队 / 会话 / 讨论
     loadCore() {
       Promise.all([getJson('/api/tasks'), getJson('/api/agents'), getJson('/api/sessions')]).then(([tasks, agents, sessions]) => {
         actions.applySnapshot({ tasks, agents, sessions });
       });
+      syncDiscussions(); // 讨论室首启回读（activeDiscussionId 落到默认讨论）
     },
     // REST 快照入库并解析当前任务（探针与 loadCore 共用入口）
     applySnapshot({ tasks, agents, sessions }) {
@@ -316,8 +306,14 @@
         syncTasks(); // 进度/状态回读
       } else if (payload.event === 'sessionStateChanged') {
         mergeSession(payload.data);
-        pushSessionActivity(payload.data);
-        syncTasks(); // task.status 镜像主 session，随事件回读
+        syncTasks(); // task.status 镜像主 session，随事件回读（活动条目已由 core 落讨论消息流）
+      } else if (payload.event === 'discussionCreated') {
+        syncDiscussions(payload.data.id); // 新建讨论即成为当前讨论
+      } else if (payload.event === 'messageSent' || payload.event === 'messageWithdrawn') {
+        syncMessages(payload.data.discussionId);
+      } else if (payload.event === 'submeetingConvened' || payload.event === 'submeetingConcluded') {
+        syncSubmeetings(payload.data.discussionId);
+        if (payload.data.id === store.get().activeSubmeetingId) syncSubmeeting(payload.data.id);
       }
     },
 
@@ -326,10 +322,10 @@
       const project = state.projects.find((item) => item.id === id);
       store.set({
         activeProjectId: id,
-        activeDiscussionId: project.discussions[0].id,
         activeFileId: project.openFiles[0].id,
         activeTerminalId: project.activeTerminalId,
         popupTab: null,
+        activeSubmeetingId: null, // 讨论是全局的，仅收起子会议详情态
         selectedMessageId: null,
         collapsedMessageIds: [],
       });
@@ -341,50 +337,77 @@
       store.set({
         projects: [...state.projects, project],
         activeProjectId: project.id,
-        activeDiscussionId: project.discussions[0].id,
         activeFileId: project.openFiles[0].id,
         activeTerminalId: project.activeTerminalId,
         popupTab: null,
+        activeSubmeetingId: null,
         selectedMessageId: null,
         collapsedMessageIds: [],
       });
     },
+    // 切换讨论：拉取该讨论的消息与子会议，收起子会议详情态
     switchDiscussion(id) {
-      store.set({ activeDiscussionId: id, selectedMessageId: null, collapsedMessageIds: [] });
+      store.set({ activeDiscussionId: id, activeSubmeetingId: null, selectedMessageId: null, collapsedMessageIds: [] });
+      syncMessages(id);
+      syncSubmeetings(id);
     },
     addDiscussion() {
       const state = store.get();
-      const project = activeProject(state);
-      const discussion = { id: `${project.id}-d${Date.now()}`, title: `新讨论 ${project.discussions.length + 1}` };
-      store.set({
-        projects: state.projects.map((item) =>
-          item.id === project.id ? { ...item, discussions: [...item.discussions, discussion], messages: { ...item.messages, [discussion.id]: [] } } : item
-        ),
-        activeDiscussionId: discussion.id,
-        selectedMessageId: null,
-        collapsedMessageIds: [],
+      const title = `新讨论 ${state.discussions.length + 1}`;
+      postJson('/api/discussions', { title }).then((discussion) => {
+        if (discussion) actions.switchDiscussion(discussion.id); // 事件 discussionCreated 会同步列表
       });
     },
-    // 产品规则：至少保留一个讨论，不允许关空
+    // 重命名（TAB 双击/右键）：REST 回读后由 syncDiscussions 刷新标题
+    renameDiscussion(id, title) {
+      if (!title.trim()) return;
+      postJson(`/api/discussions/${id}/rename`, { title: title.trim() }).then(() => syncDiscussions());
+    },
+    // 关闭讨论：core 侧"至少保留一个"规则拒绝时静默不动（与 M2ui 行为一致）
     closeDiscussion(id) {
-      const state = store.get();
-      const project = activeProject(state);
-      if (project.discussions.length === 1) return;
-      const discussions = project.discussions.filter((item) => item.id !== id);
-      const nextActive = state.activeDiscussionId === id ? discussions[0].id : state.activeDiscussionId;
-      store.set({
-        projects: state.projects.map((item) => (item.id === project.id ? { ...item, discussions } : item)),
-        activeDiscussionId: nextActive,
-      });
+      postJson(`/api/discussions/${id}/close`).then(() => syncDiscussions(id === store.get().activeDiscussionId ? null : id));
     },
-    // 拖动换位后，被拖动的讨论同时成为当前讨论
+    // 拖动换位（本地视图顺序，回读后由 mergeDiscussionOrder 保留），被拖动的讨论同时成为当前讨论
     reorderDiscussions(from, to) {
       const state = store.get();
-      const project = activeProject(state);
-      const discussions = moveItem(project.discussions, from, to);
-      store.set({
-        projects: state.projects.map((item) => (item.id === project.id ? { ...item, discussions } : item)),
-        activeDiscussionId: discussions[to].id,
+      const discussions = moveItem(state.discussions, from, to);
+      store.set({ discussions, activeDiscussionId: discussions[to].id });
+    },
+    // 用户消息撤回：原件转"已撤回"占位并剔出上下文预算（事件 messageWithdrawn 驱动回读）
+    withdrawMessage(messageId) {
+      postJson(`/api/discussions/${store.get().activeDiscussionId}/messages`, { messageId });
+    },
+    // 编辑重发：原件（若在场）撤回，内容重发为新消息
+    reEditMessage(messageId, content) {
+      const trimmed = (content || '').trim();
+      if (!trimmed) return;
+      postJson(`/api/discussions/${store.get().activeDiscussionId}/messages/reEdit`, { messageId, content: trimmed });
+    },
+    // —— 子会议详情态（左列内详情，带返回）——
+    openSubmeeting(submeetingId) {
+      store.set({ activeSubmeetingId: submeetingId });
+      syncSubmeeting(submeetingId);
+    },
+    closeSubmeeting() {
+      store.set({ activeSubmeetingId: null });
+    },
+    // 插话：输入即 speak（Enter/按钮都走这里），回传即刷新详情与列表
+    speakSubmeeting(content) {
+      const trimmed = (content || '').trim();
+      if (!trimmed) return;
+      const submeetingId = store.get().activeSubmeetingId;
+      postJson(`/api/submeetings/${submeetingId}/speak`, { content: trimmed }).then((detail) => {
+        if (detail && detail.id) {
+          const state = store.get();
+          store.set({ submeetings: { ...state.submeetings, [detail.discussionId]: (state.submeetings[detail.discussionId] || []).map((item) => (item.id === detail.id ? detail : item)) } });
+        }
+      });
+    },
+    concludeSubmeeting(conclusion) {
+      const submeetingId = store.get().activeSubmeetingId;
+      postJson(`/api/submeetings/${submeetingId}/conclude`, { conclusion }).then(() => {
+        syncSubmeetings(store.get().activeDiscussionId);
+        syncSubmeeting(submeetingId);
       });
     },
     toggleMessage(id, collapsed) {
@@ -401,7 +424,8 @@
       const state = store.get();
       store.set({ popupTab: state.popupTab === tabId ? null : tabId });
     },
-    // 发送 ⇄ 停止：running→POST pause（紧急暂停）；否则先落本地消息，再按会话状态 resume/start
+    // 发送 ⇄ 停止：running→POST pause（紧急暂停，不消费输入）；
+    // 否则先把消息 POST 进当前讨论（产品总监规则响应经 messageSent 事件回流），再按会话状态 resume/start
     toggleSend(text) {
       const state = store.get();
       const session = selectors.mainSession(state);
@@ -410,8 +434,8 @@
         return;
       }
       const content = (text || '').trim();
-      if (content) {
-        appendMessage({ id: `m-${Date.now()}`, kind: 'user', title: '我', meta: timeText(), content });
+      if (content && state.activeDiscussionId) {
+        postJson(`/api/discussions/${state.activeDiscussionId}/messages`, { role: 'user', content });
       }
       if (!session) return;
       if (session.status === 'paused') postJson(`/api/sessions/${session.id}/resume`);

@@ -15,7 +15,10 @@ function findLanIp() {
 }
 
 function startLanServer(eventBus, orchestrator, services) {
-  const { fileService, gitService, terminalHost, systemMonitor } = services;
+  const {
+    fileService, gitService, terminalHost, systemMonitor, discussionHub,
+    agentRuntime, approvalHub, artifactStore,
+  } = services;
   // 多实例并行开发时端口可能被占：7788 → 7890 → 7910 顺延
   const candidatePorts = [7788, 7890, 7910];
   const lanIp = findLanIp();
@@ -117,6 +120,93 @@ function startLanServer(eventBus, orchestrator, services) {
 
     // —— 系统监控（systemMonitor，1 秒粒度采样）——
     get('/api/system/monitor', () => systemMonitor.read(echo)),
+
+    // —— 讨论室（discussionHub）：discussion CRUD ——
+    get('/api/discussions', () => discussionHub.listDiscussions(echo)),
+    post('/api/discussions', ['title'], (body) => discussionHub.createDiscussion({ title: body.title }, echo)),
+    post('/api/discussions/:id/rename', ['title'], (body, params) => discussionHub.renameDiscussion(params.id, body.title, echo)),
+    post('/api/discussions/:id/close', [], (body, params) => discussionHub.closeDiscussion(params.id, echo)),
+
+    // 消息：GET 分页（?limit=&before=）；POST 双语义——带 messageId=撤回、带 content=发送
+    {
+      method: 'GET',
+      path: '/api/discussions/:id/messages',
+      handle: ({ params, query }) => ({
+        code: 200,
+        data: discussionHub.listMessages(params.id, { limit: Number(query.get('limit')) || 50, before: query.get('before') || null }, echo),
+      }),
+    },
+    {
+      method: 'POST',
+      path: '/api/discussions/:id/messages',
+      handle: ({ params, body }) => {
+        if (body && body.messageId) return { code: 200, data: discussionHub.withdrawMessage(params.id, body.messageId, echo) };
+        if (!body || !body.content) return { code: 400, data: { error: '缺少字段: content' } };
+        return {
+          code: 200,
+          data: discussionHub.sendMessage({ discussionId: params.id, role: body.role, speaker: body.speaker, content: body.content, reEditOf: body.reEditOf }, echo),
+        };
+      },
+    },
+    post('/api/discussions/:id/messages/reEdit', ['messageId', 'content'], (body, params) =>
+      discussionHub.reEditMessage(params.id, { messageId: body.messageId, content: body.content }, echo)),
+    post('/api/discussions/:id/digest', [], (body, params) =>
+      discussionHub.digest({ ...(body || {}), discussionId: params.id }, echo)),
+
+    // —— 子会议：列表 / 召集 / 详情 / 插话 / 收敛 ——
+    get('/api/discussions/:id/submeetings', (ctx) => discussionHub.listSubmeetings(ctx.params.id, echo)),
+    post('/api/discussions/:id/submeetings', ['title'], (body, params) =>
+      discussionHub.convene({ discussionId: params.id, title: body.title, roles: body.roles, agenda: body.agenda }, echo)),
+    { method: 'GET', path: '/api/submeetings/:id', handle: ({ params }) => ({ code: 200, data: discussionHub.getSubmeeting(params.id, echo) }) },
+    post('/api/submeetings/:id/speak', ['content'], (body, params) =>
+      discussionHub.speak(params.id, { role: body.role, speaker: body.speaker, content: body.content }, echo)),
+    post('/api/submeetings/:id/conclude', ['conclusion'], (body, params) => discussionHub.conclude(params.id, { conclusion: body.conclusion }, echo)),
+
+    // —— 多 Agent 并行运行时（agentRuntime）——
+    // runTeam 立即返回 202：执行单元在后台并行推进，轮询 /api/tasks/:id/agents 看状态
+    {
+      method: 'POST',
+      path: '/api/tasks/:id/runTeam',
+      handle: ({ body, params }) => {
+        // plan 是非空数组才放行（post 构造器的真值校验拦不住空数组）
+        if (!body || !body.plan || !body.plan.length) {
+          return { code: 400, data: { error: '缺少字段: plan（[{agentId, subtaskIds}] 非空数组）' } };
+        }
+        return { code: 202, data: agentRuntime.runTeam(params.id, body.plan, echo) };
+      },
+    },
+    // :id 取参显式声明（与 GET /api/tasks/:id 同风格）；任务实体缺失由编排层抛 404
+    {
+      method: 'GET',
+      path: '/api/tasks/:id/agents',
+      handle: ({ params }) => ({ code: 200, data: agentRuntime.listTeam(params.id, echo) }),
+    },
+
+    // —— 审批（approvalHub）——
+    get('/api/approvals', (ctx) => approvalHub.list(ctx.query.get('status'), echo)),
+    post('/api/approvals', ['kind'], (body) => approvalHub.request(body.kind, body.payload, null, echo)),
+    // decide 的 approved 是布尔（false 合法）、auto 开关的 enabled 同理，真值校验会误伤，单独手写
+    {
+      method: 'POST',
+      path: '/api/approvals/:id/decide',
+      handle: ({ body, params }) => {
+        if (!body || body.approved === undefined) return { code: 400, data: { error: '缺少字段: approved' } };
+        return { code: 200, data: approvalHub.decide(params.id, body.approved, echo) };
+      },
+    },
+    get('/api/approvals/auto', () => approvalHub.getAuto(echo)),
+    {
+      method: 'POST',
+      path: '/api/approvals/auto',
+      handle: ({ body }) => {
+        if (!body || body.enabled === undefined) return { code: 400, data: { error: '缺少字段: enabled' } };
+        return { code: 200, data: approvalHub.setAuto(body.enabled, echo) };
+      },
+    },
+
+    // —— 产出物（artifactStore）——
+    get('/api/artifacts', (ctx) => artifactStore.list(ctx.query.get('taskId'), echo)),
+    post('/api/artifacts', ['taskId', 'kind'], (body) => artifactStore.register(body, echo)),
   ];
 
   // 表驱动分发：命中路径但方法不符 → 405，全未命中 → 404；response 交给需要裸写响应的路由（SSE）

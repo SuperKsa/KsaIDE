@@ -1,4 +1,5 @@
-// 左列：①讨论标题 TAB 行 ②消息活动流列表 ③任务状态行+上弹面板 ④发送框
+// 左列：①讨论标题 TAB 行（真实讨论：新建 / 切换 / 双击·右键重命名 / 拖动换位）
+// ②消息活动流 + 子会议卡片 ③子会议详情态（左列内，带返回）④任务状态行+上弹面板 ⑤发送框
 (function () {
   const ui = window.soloUi;
   const views = window.soloViews;
@@ -16,41 +17,49 @@
       onReorder: actions.reorderDiscussions,
     });
 
-    const messageList = ui.createList({
-      className: 'message-list',
-      onToggle: actions.toggleMessage,
-      onSelect: actions.selectMessage,
+    // 可见讨论（TAB 索引 → 讨论实体），随每次重渲染刷新
+    let visibleTabs = [];
+    const promptRename = (index) => {
+      const discussion = visibleTabs[index];
+      if (!discussion) return;
+      const input = ui.el('input', 'msg-edit-input');
+      input.value = discussion.title;
+      const modal = ui.createModal({
+        title: '重命名讨论',
+        content: input,
+        actions: [{ label: '确定', kind: 'primary', onClick: () => actions.renameDiscussion(discussion.id, input.value) }],
+      });
+      modal.open();
+      input.select();
+    };
+    // 双击 / 右键 → 重命名：事件委托挂在 tabRow 容器上，tab 重渲染不丢监听
+    const tabIndexOf = (target) => Array.from(discussionTabs.el.querySelectorAll('.solo-tab')).indexOf(target);
+    discussionTabs.el.addEventListener('dblclick', (event) => {
+      const tab = event.target.closest('.solo-tab');
+      if (tab) promptRename(tabIndexOf(tab));
+    });
+    discussionTabs.el.addEventListener('contextmenu', (event) => {
+      const tab = event.target.closest('.solo-tab');
+      if (!tab) return;
+      event.preventDefault();
+      promptRename(tabIndexOf(tab));
     });
 
+    const stream = views.createDiscussionStream({ store, actions, selectors });
+    const detail = views.createSubmeetingDetail({ store, actions, selectors });
     const taskStatusRow = views.createTaskStatusRow({ store, actions, selectors });
     const sendBox = views.createSendBox({ store, actions, selectors });
 
-    el.append(discussionTabs.el, messageList.el, taskStatusRow.el, sendBox.el);
+    el.append(discussionTabs.el, stream.el, detail.el, taskStatusRow.el, sendBox.el);
 
     store.subscribe((state) => {
-      const project = state.projects.find((item) => item.id === state.activeProjectId);
+      visibleTabs = selectors.visibleDiscussions(state);
       discussionTabs.setTabs(
-        project.discussions.map((discussion) => ({ id: discussion.id, title: discussion.title, closeable: true })),
+        visibleTabs.map((discussion) => ({ id: discussion.id, title: discussion.title, closeable: true })),
         state.activeDiscussionId
       );
-
-      messageList.setItems(
-        project.messages[state.activeDiscussionId].map((message) => ({
-          id: message.id,
-          title: message.title,
-          badge: message.badge,
-          metaText: message.meta,
-          collapsed: state.collapsedMessageIds.includes(message.id),
-          selected: state.selectedMessageId === message.id,
-          body: () => {
-            // 按消息种类给内容块挂类，样式层据此区分动作行/内容块（§6.1 活动流）
-            const bodyEl = ui.el('div', `msg-body msg-body--${message.kind}`);
-            // 子会议卡片正文展示结论，其余（用户/agent/活动）展示内容
-            bodyEl.textContent = message.kind === 'submeeting' ? `结论：${message.conclusion}` : message.content;
-            return bodyEl;
-          },
-        }))
-      );
+      // 子会议详情态：消息流让位（详情态自带返回）
+      stream.el.classList.toggle('stream-wrap--hidden', !!state.activeSubmeetingId);
     });
 
     return { el };

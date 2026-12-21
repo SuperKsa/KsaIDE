@@ -15,8 +15,6 @@ const probeScript = `(async () => {
   const { store, actions, selectors } = window.soloStores.appStore;
   const leftText = () => q('.task-status-row .solo-statusbar-left').textContent;
   const segs = () => qa('.task-status-row .solo-statusbar-seg');
-  const cardTitles = () => qa('.message-list .solo-card-title').map((node) => node.textContent);
-  const cardBodies = () => qa('.message-list .msg-body').map((node) => node.textContent);
   const sendBtn = () => qa('.send-footer .solo-btn')[0];
 
   // 1) 首帧：订阅即渲染，无 core 数据时状态行归零
@@ -44,7 +42,8 @@ const probeScript = `(async () => {
   segs()[0].click();
   check('再点收起', !q('.task-popup').classList.contains('task-popup--visible'));
 
-  // 3) 事件→重渲染：sessionStateChanged（不带 lan，拉取路径自动跳过，合并与活动流立即生效）
+  // 3) 事件→重渲染：sessionStateChanged（不带 lan，拉取路径自动跳过，合并立即生效）
+  // M4 起会话活动条目由 core 落 discussionHub 消息流（断言迁至 test/m4Probe.js，带真 core）
   actions.handleCoreEvent({
     event: 'sessionStateChanged',
     data: { id: 's1', taskId: 't1', status: 'paused', goal: '探针会话', model: 'default', sandbox: 'local', createdAt: 1 },
@@ -52,7 +51,6 @@ const probeScript = `(async () => {
   });
   await sleep(30);
   check('paused→按钮发送态+已暂停', sendBtn().textContent.includes('发送') && q('.send-state').textContent === '已暂停');
-  check('活动流条目：会话已暂停', cardTitles().includes('会话已暂停'));
 
   actions.handleCoreEvent({
     event: 'sessionStateChanged',
@@ -61,19 +59,8 @@ const probeScript = `(async () => {
   });
   await sleep(30);
   check('再启动→按钮恢复停止态', sendBtn().textContent.includes('停止') && q('.send-state').textContent.includes('讨论中'));
-  check('活动流条目：会话已启动', cardTitles().includes('会话已启动'));
 
-  // 4) 发送消息：先经事件暂停，再发消息 → 本地 discussion 追加（resume 因无 core 地址跳过）
-  actions.handleCoreEvent({
-    event: 'sessionStateChanged',
-    data: { id: 's1', taskId: 't1', status: 'paused', goal: '探针会话', model: 'default', sandbox: 'local', createdAt: 1 },
-    lan: null,
-  });
-  await sleep(30);
-  actions.toggleSend('探针消息');
-  check('用户消息本地追加', cardBodies().some((text) => text.includes('探针消息')));
-
-  // 5) 发送框底栏三控件
+  // 4) 发送框底栏三控件
   check('自动批准初始关', !q('.send-approve').classList.contains('send-approve--on'));
   q('.send-approve').click();
   check('自动批准点击开+store 同步', q('.send-approve').classList.contains('send-approve--on') && store.get().autoApprove === true);
@@ -85,26 +72,15 @@ const probeScript = `(async () => {
   selects[1].dispatchEvent(new Event('change'));
   check('模型选择同步 store', store.get().selectedModel === 'mock-max' && selects[1].value === 'mock-max');
 
-  // 6) store→DOM：直接 set 驱动订阅者重渲染
+  // 5) store→DOM：直接 set 驱动订阅者重渲染
   store.set({ popupTab: 'artifacts' });
   check('store.set 驱动上弹 DOM', q('.task-popup').classList.contains('task-popup--visible')
     && q('.task-popup-panel--active .solo-panel-title').textContent.includes('产出物'));
   store.set({ popupTab: null });
   check('store.set 收起上弹', !q('.task-popup').classList.contains('task-popup--visible'));
 
-  // 7) 讨论标题 TAB：切换本地讨论视图（数据结构留 M4；TAB 每次重渲染后需重查节点）
-  qa('.discussion-tabs .solo-tab')[1].click();
-  check('讨论 TAB 切换', qa('.discussion-tabs .solo-tab')[1].classList.contains('solo-tab--active')
-    && !cardBodies().some((text) => text.includes('探针消息')));
-  qa('.discussion-tabs .solo-tab')[0].click();
-  check('切回主讨论消息仍在', cardBodies().some((text) => text.includes('探针消息')));
-
-  // 8) 消息卡片图标收起/展开（沿用 M1 控件）
-  const card = q('.message-list .solo-card');
-  card.querySelector('.solo-card-toggle').click();
-  check('卡片收起', q('.message-list .solo-card').classList.contains('solo-card--collapsed'));
-  q('.message-list .solo-card .solo-card-toggle').click();
-  check('卡片展开', !q('.message-list .solo-card').classList.contains('solo-card--collapsed'));
+  // 讨论 TAB 切换 / 消息卡片收起展开 / 用户消息撤回重编辑：M4 起讨论与消息接 core 真数据，
+  // 无 core 环境下无卡片可断言，相关用例整体迁至 test/m4Probe.js（fork 真 core）
 
   return results;
 })()`;
