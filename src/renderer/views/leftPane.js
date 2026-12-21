@@ -52,7 +52,7 @@
     const taskStatusRow = views.createTaskStatusRow({ store, actions, selectors });
     const sendBox = views.createSendBox({ store, actions, selectors });
 
-    // 消息流宿主：loading 覆盖层与无项目空态盖在消息流上方（内容区立即有 loading 反馈）
+    // 消息流宿主：loading 覆盖层与空态盖在消息流上方（内容区立即有 loading 反馈）
     const streamHost = ui.el('div', 'stream-host');
     const loadingEl = ui.el('div', 'pane-loading');
     loadingEl.append(ui.el('span', 'loading-spinner'), ui.el('span', 'loading-text', '正在加载对话…'));
@@ -61,7 +61,16 @@
       ui.el('div', 'pane-empty-title', '未打开项目'),
       ui.el('div', 'pane-empty-hint', '点击标题栏左上角 + 打开文件夹或连接远程主机')
     );
-    streamHost.append(stream.el, loadingEl, noProjectEl);
+    // 内核等待超时：不再永久转圈，给错误说明与【重试连接】
+    const coreTimeoutEl = ui.el('div', 'pane-empty');
+    coreTimeoutEl.append(
+      ui.el('div', 'pane-empty-title', '内核未就绪'),
+      ui.el('div', 'pane-empty-hint', '未收到本机 core 的服务地址（127.0.0.1:7788），对话数据暂不可用。')
+    );
+    coreTimeoutEl.appendChild(
+      ui.createButton({ label: '重试连接', kind: 'primary', onClick: () => actions.retryCore() }).el
+    );
+    streamHost.append(stream.el, loadingEl, noProjectEl, coreTimeoutEl);
 
     el.append(discussionTabs.el, streamHost, detail.el, taskStatusRow.el, sendBox.el);
 
@@ -82,15 +91,17 @@
       if (state.activeSubmeetingId !== prev.activeSubmeetingId) {
         stream.el.classList.toggle('stream-wrap--hidden', !!state.activeSubmeetingId);
       }
-      const connecting = !state.coreLoaded || !state.coreLan;
-      const noProject = !connecting && !state.activeProjectId;
+      const connecting = state.coreStatus === 'connecting';
+      const timedOut = state.coreStatus === 'timeout';
+      const noProject = !connecting && !timedOut && !state.activeProjectId;
       noProjectEl.classList.toggle('pane-empty--visible', noProject);
-      const hasActive = !!state.activeDiscussionId;
-      const loading = connecting || (!noProject && (state.discussionsLoading || state.messagesLoading || (hasActive && !state.messages[state.activeDiscussionId])));
+      coreTimeoutEl.classList.toggle('pane-empty--visible', timedOut);
+      // 只按显式 loading 标记判断：消息拉取失败时不能因为 messages 里没有该键就永久转圈
+      const loading = connecting || (!timedOut && !noProject && (state.discussionsLoading || state.messagesLoading));
       const loadingTextEl = loadingEl.querySelector('.loading-text');
       if (loadingTextEl) loadingTextEl.textContent = connecting ? '正在连接内核…' : '正在加载对话…';
       loadingEl.classList.toggle('pane-loading--visible', !!loading);
-      discussionTabs.el.classList.toggle('discussion-tabs--disabled', noProject || connecting);
+      discussionTabs.el.classList.toggle('discussion-tabs--disabled', noProject || connecting || timedOut);
       prev = state;
     });
 

@@ -1,0 +1,415 @@
+diff --git a/src/renderer/stores/appStore.js b/src/renderer/stores/appStore.js
+index b216928..f05c724 100644
+--- a/src/renderer/stores/appStore.js
++++ b/src/renderer/stores/appStore.js
+@@ -15,6 +15,8 @@
+ 
+     coreLan: null, // coreReady 事件带来的服务地址，一切 REST 都以它为根
+     coreLoaded: false,
++    coreStatus: 'connecting', // connecting：等待 coreReady 地址；ready：可用；timeout：等待超时（视图出错误态 + 重试）
++    traeStatus: null, // 本机 Trae 数据库探测结果：{ available, dbFile, sessionTitle, recordCount } 或 { available:false, reason }
+ 
+     // —— core 任务/团队/审批/终端（核心既有视图沿用）——
+     tasks: [],
+@@ -323,17 +325,58 @@
+ 
+   let composerSeq = 0;
+ 
++  // 本机 Trae 数据库探测：读不到就给空态引导（安装/启动 Trae 后点【重新检测】）
++  const readTraeStatus = () =>
++    getJson('/api/trae-session')
++      .then((data) => {
++        if (data && data.error) return { available: false, reason: data.error };
++        return {
++          available: true,
++          dbFile: data.dbFile,
++          sessionTitle: data.sessionTitle,
++          recordCount: data.recordCount,
++        };
++      })
++      .catch((error) => ({ available: false, reason: error.message }));
++
+   const actions = {
+     // core 地址到达即全量加载一次；coreReady 与事件补发都带 lan，coreLoaded 保证只拉一次
+     setCoreLan(lan) {
++      if (!lan) return;
+       const loaded = store.get().coreLoaded;
+-      store.set({ coreLan: lan });
+-      if (lan && !loaded) {
++      store.set({ coreLan: lan, coreStatus: 'ready' });
++      if (!loaded) {
+         store.set({ coreLoaded: true });
+         actions.loadCore();
+       }
+     },
+ 
++    // 重试探测本机内核：主进程若缓存了 coreReady 会先补发；再按 core 的候选端口直连 /api/ping 兜底
++    retryCore() {
++      if (store.get().coreStatus === 'connecting') return;
++      store.set({ coreStatus: 'connecting' });
++      window.soloBridge.notifyRendererReady();
++      const ports = [7788, 7890, 7910];
++      const probe = (index) => {
++        if (index >= ports.length) {
++          store.set({ coreStatus: 'timeout' });
++          return;
++        }
++        const origin = `http://127.0.0.1:${ports[index]}`;
++        fetch(`${origin}/api/ping`, { cache: 'no-store' })
++          .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
++          .then((info) => actions.setCoreLan((info && info.local) || origin))
++          .catch(() => probe(index + 1));
++      };
++      probe(0);
++    },
++
++    // 重新检测本机 Trae 环境（空态引导里的按钮）
++    refreshTraeStatus() {
++      if (!store.get().coreLan) return Promise.resolve();
++      return readTraeStatus().then((traeStatus) => store.set({ traeStatus }));
++    },
++
+     loadCore() {
+       Promise.all([getJson('/api/tasks'), getJson('/api/agents'), getJson('/api/sessions')]).then(([tasks, agents, sessions]) => {
+         actions.applySnapshot({ tasks, agents, sessions });
+@@ -345,6 +388,7 @@
+       backfillSubtasks();
+       getJson('/api/approvals/auto').then((flag) => store.set({ autoApprove: flag.enabled })).catch(logError);
+       syncModels().catch(logError);
++      actions.refreshTraeStatus();
+       // 项目首启：应用快照（激活项若与初始不同会触发 enterProject 载入该项目讨论）
+       getJson('/api/projects').then((data) => {
+         const before = store.get().activeProjectId;
+@@ -808,6 +852,11 @@
+ 
+   stores.appStore = { store, actions, selectors };
+ 
++  // 内核就绪看门狗：12s 内没收到 coreReady 地址即转超时态，视图出错误态与【重试连接】，不再永久转圈
++  setTimeout(() => {
++    if (store.get().coreStatus === 'connecting' && !store.get().coreLan) store.set({ coreStatus: 'timeout' });
++  }, 12000);
++
+   // 订阅 core 经 main 转发的事件：事件只驱动拉取/合并，真值始终是 REST
+   window.soloBridge.onCoreEvent(actions.handleCoreEvent);
+ })();
+diff --git a/src/renderer/styles/controls.css b/src/renderer/styles/controls.css
+index 2ed90a9..12db583 100644
+--- a/src/renderer/styles/controls.css
++++ b/src/renderer/styles/controls.css
+@@ -55,6 +55,38 @@
+   background: var(--color-app);
+ }
+ .core-connecting--visible { display: flex; }
++/* 内核未就绪错误态（等待超时）：与 loading 同层覆盖，带原因与重试 */
++.core-error {
++  display: none;
++  position: absolute;
++  inset: 0;
++  z-index: 41;
++  flex-direction: column;
++  align-items: center;
++  justify-content: center;
++  gap: 8px;
++  background: var(--color-app);
++  padding: 24px;
++  text-align: center;
++}
++.core-error--visible { display: flex; }
++.core-error-icon {
++  width: 26px;
++  height: 26px;
++  border-radius: 50%;
++  border: 1px solid var(--color-danger);
++  color: var(--color-danger);
++  font-size: 15px;
++  line-height: 24px;
++}
++.core-error-title { font-size: 13px; color: var(--color-text-soft); }
++.core-error-hint { max-width: 420px; font-size: 12px; line-height: 18px; color: var(--color-text-dim); }
++.pane-empty .solo-btn { margin-top: 8px; }
++/* 退出确认：未保存文件清单 */
++.quit-confirm-list { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
++.quit-confirm-warn { color: var(--color-danger); }
++.quit-confirm-file { color: var(--color-text-soft); word-break: break-all; }
++.quit-confirm-hint { margin-top: 4px; color: var(--color-text-dim); }
+ :root { --pane-left-width: 420px; }
+ .pane-left { width: var(--pane-left-width, 420px); flex: none; }
+ .resizer--left { width: 4px; margin: 0 -2px; cursor: col-resize; background: var(--color-border); position: relative; z-index: 6; }
+diff --git a/src/renderer/styles/layout.css b/src/renderer/styles/layout.css
+index ad902c4..8f8dea1 100644
+--- a/src/renderer/styles/layout.css
++++ b/src/renderer/styles/layout.css
+@@ -72,11 +72,15 @@
+ .stream-empty {
+   display: none;
+   flex: 1;
++  flex-direction: column;
+   align-items: center;
+   justify-content: center;
+-  font-size: 12px;
+-  color: var(--color-text-dim);
++  gap: 8px;
++  padding: 24px;
++  text-align: center;
+ }
++.stream-empty-title { font-size: 13px; color: var(--color-text-soft); }
++.stream-empty-hint { max-width: 360px; font-size: 12px; line-height: 18px; color: var(--color-text-dim); }
+ .stream-wrap--empty .message-list { display: none; }
+ .stream-wrap--empty .stream-empty { display: flex; }
+ 
+@@ -379,6 +383,7 @@ input.msg-edit-input { height: 24px; resize: none; }
+ }
+ .send-field--model .send-select { max-width: 118px; color: #d8d8da; }
+ .send-select option { background: #232326; color: #d8d8da; }
++.send-select:disabled { color: #6f6f76; cursor: default; }
+ .send-model-badge {
+   flex: none;
+   font-size: 12px;
+diff --git a/src/renderer/views/app.js b/src/renderer/views/app.js
+index 000fd9e..6e71638 100644
+--- a/src/renderer/views/app.js
++++ b/src/renderer/views/app.js
+@@ -50,15 +50,39 @@
+     { passive: false, capture: true }
+   );
+ 
+-  // —— 退出确认模态（防重复：已有 .quit-confirm 则不重弹）——
++  // —— 关闭未保存文件 / 退出确认（与壳层握手）——
++  // 主进程 close 拦截后回发 solo/quitRequested（≈ app:beforeClose）；确认退出发 solo/windowForceClose（≈ app:closeConfirmed）；
++  // 取消不发任何 IPC，壳层保持 close 拦截（≈ app:closeCanceled）。
++  const dirtyFileTitles = () => {
++    const right = window.soloStores.rightStore;
++    if (!right) return [];
++    const state = right.store.get();
++    return state.dirtyIds.map((id) => {
++      const file = state.openFiles.find((item) => item.id === id);
++      return file ? file.title : id;
++    });
++  };
++
+   const showQuitConfirm = () => {
+     if (document.querySelector('.quit-confirm')) return;
++    const dirty = dirtyFileTitles();
++    let content;
++    if (dirty.length) {
++      const list = ui.el('div', 'quit-confirm-list');
++      list.appendChild(ui.el('div', 'quit-confirm-warn', `有 ${dirty.length} 个文件尚未保存：`));
++      dirty.slice(0, 8).forEach((title) => list.appendChild(ui.el('div', 'quit-confirm-file', title)));
++      if (dirty.length > 8) list.appendChild(ui.el('div', 'quit-confirm-file', `…另有 ${dirty.length - 8} 个文件`));
++      list.appendChild(ui.el('div', 'quit-confirm-hint', '退出后这些修改将丢失。'));
++      content = list;
++    } else {
++      content = '当前没有未保存的更改，确认退出 SoloStudio？';
++    }
+     const modal = ui.createModal({
+       title: '退出 SoloStudio',
+-      content: '当前没有可关闭的窗口区域，确认退出 SoloStudio？',
++      content,
+       actions: [
+         { label: '取消' },
+-        { label: '退出', kind: 'danger', onClick: () => window.soloBridge.windowForceClose() },
++        { label: dirty.length ? '仍然退出' : '退出', kind: 'danger', onClick: () => window.soloBridge.windowForceClose() },
+       ],
+     });
+     modal.el.classList.add('quit-confirm');
+@@ -90,7 +114,8 @@
+         right.actions.closeActiveFile();
+         return;
+       }
+-      showQuitConfirm();
++      // 其余场景统一走壳层关闭请求：由主进程回发 beforeClose，再按脏文件确认
++      window.soloBridge.windowClose();
+     },
+     true
+   );
+diff --git a/src/renderer/views/discussionStream.js b/src/renderer/views/discussionStream.js
+index beb0888..c80e541 100644
+--- a/src/renderer/views/discussionStream.js
++++ b/src/renderer/views/discussionStream.js
+@@ -20,9 +20,14 @@
+ 
+   views.createDiscussionStream = ({ store, actions, selectors }) => {
+     const el = ui.el('div', 'stream-wrap');
+-    const emptyHint = ui.el('div', 'stream-empty', '暂无讨论，点击 + 新建');
++    // 空态引导：无消息时按「无项目 / 无 Trae 环境 / 普通空讨论」给不同说明
++    const emptyEl = ui.el('div', 'stream-empty');
++    const emptyTitleEl = ui.el('div', 'stream-empty-title');
++    const emptyHintEl = ui.el('div', 'stream-empty-hint');
++    const traeRetryBtn = ui.createButton({ label: '重新检测 Trae', onClick: () => actions.refreshTraeStatus() });
++    emptyEl.append(emptyTitleEl, emptyHintEl, traeRetryBtn.el);
+     const listEl = ui.el('div', 'solo-list message-list');
+-    el.append(listEl, emptyHint);
++    el.append(listEl, emptyEl);
+ 
+     const collapsedGroups = new Set();
+     const cards = new Map();
+@@ -418,7 +423,20 @@
+ 
+       const empty = desired.length === 0 && !state.messagesLoading && !state.discussionsLoading;
+       el.classList.toggle('stream-wrap--empty', empty);
+-      emptyHint.textContent = state.activeProjectId ? '暂无消息，发送第一条' : '未打开项目';
++      const noTrae = !!(state.traeStatus && state.traeStatus.available === false);
++      if (!state.activeProjectId) {
++        emptyTitleEl.textContent = '未打开项目';
++        emptyHintEl.textContent = '点击标题栏左上角 + 打开文件夹或连接远程主机';
++        traeRetryBtn.el.hidden = true;
++      } else if (noTrae) {
++        emptyTitleEl.textContent = '未检测到 Trae 环境';
++        emptyHintEl.textContent = '本机没有可读取的 Trae 数据库，暂时无法导入 Trae 会话。安装并启动 Trae CN 后点【重新检测】，或直接在下方发送第一条消息。';
++        traeRetryBtn.el.hidden = false;
++      } else {
++        emptyTitleEl.textContent = '暂无消息';
++        emptyHintEl.textContent = '在下方输入框发送第一条消息开始讨论';
++        traeRetryBtn.el.hidden = true;
++      }
+     });
+ 
+     return { el };
+diff --git a/src/renderer/views/leftPane.js b/src/renderer/views/leftPane.js
+index 3a8dd53..cef3fef 100644
+--- a/src/renderer/views/leftPane.js
++++ b/src/renderer/views/leftPane.js
+@@ -52,7 +52,7 @@
+     const taskStatusRow = views.createTaskStatusRow({ store, actions, selectors });
+     const sendBox = views.createSendBox({ store, actions, selectors });
+ 
+-    // 消息流宿主：loading 覆盖层与无项目空态盖在消息流上方（内容区立即有 loading 反馈）
++    // 消息流宿主：loading 覆盖层与空态盖在消息流上方（内容区立即有 loading 反馈）
+     const streamHost = ui.el('div', 'stream-host');
+     const loadingEl = ui.el('div', 'pane-loading');
+     loadingEl.append(ui.el('span', 'loading-spinner'), ui.el('span', 'loading-text', '正在加载对话…'));
+@@ -61,7 +61,16 @@
+       ui.el('div', 'pane-empty-title', '未打开项目'),
+       ui.el('div', 'pane-empty-hint', '点击标题栏左上角 + 打开文件夹或连接远程主机')
+     );
+-    streamHost.append(stream.el, loadingEl, noProjectEl);
++    // 内核等待超时：不再永久转圈，给错误说明与【重试连接】
++    const coreTimeoutEl = ui.el('div', 'pane-empty');
++    coreTimeoutEl.append(
++      ui.el('div', 'pane-empty-title', '内核未就绪'),
++      ui.el('div', 'pane-empty-hint', '未收到本机 core 的服务地址（127.0.0.1:7788），对话数据暂不可用。')
++    );
++    coreTimeoutEl.appendChild(
++      ui.createButton({ label: '重试连接', kind: 'primary', onClick: () => actions.retryCore() }).el
++    );
++    streamHost.append(stream.el, loadingEl, noProjectEl, coreTimeoutEl);
+ 
+     el.append(discussionTabs.el, streamHost, detail.el, taskStatusRow.el, sendBox.el);
+ 
+@@ -82,15 +91,17 @@
+       if (state.activeSubmeetingId !== prev.activeSubmeetingId) {
+         stream.el.classList.toggle('stream-wrap--hidden', !!state.activeSubmeetingId);
+       }
+-      const connecting = !state.coreLoaded || !state.coreLan;
+-      const noProject = !connecting && !state.activeProjectId;
++      const connecting = state.coreStatus === 'connecting';
++      const timedOut = state.coreStatus === 'timeout';
++      const noProject = !connecting && !timedOut && !state.activeProjectId;
+       noProjectEl.classList.toggle('pane-empty--visible', noProject);
+-      const hasActive = !!state.activeDiscussionId;
+-      const loading = connecting || (!noProject && (state.discussionsLoading || state.messagesLoading || (hasActive && !state.messages[state.activeDiscussionId])));
++      coreTimeoutEl.classList.toggle('pane-empty--visible', timedOut);
++      // 只按显式 loading 标记判断：消息拉取失败时不能因为 messages 里没有该键就永久转圈
++      const loading = connecting || (!timedOut && !noProject && (state.discussionsLoading || state.messagesLoading));
+       const loadingTextEl = loadingEl.querySelector('.loading-text');
+       if (loadingTextEl) loadingTextEl.textContent = connecting ? '正在连接内核…' : '正在加载对话…';
+       loadingEl.classList.toggle('pane-loading--visible', !!loading);
+-      discussionTabs.el.classList.toggle('discussion-tabs--disabled', noProject || connecting);
++      discussionTabs.el.classList.toggle('discussion-tabs--disabled', noProject || connecting || timedOut);
+       prev = state;
+     });
+ 
+diff --git a/src/renderer/views/rightPane.js b/src/renderer/views/rightPane.js
+index 0f93c9f..2ff01db 100644
+--- a/src/renderer/views/rightPane.js
++++ b/src/renderer/views/rightPane.js
+@@ -135,14 +135,27 @@
+ 
+     const coreConnecting = ui.el('div', 'core-connecting');
+     coreConnecting.append(ui.el('span', 'loading-spinner'), ui.el('span', 'loading-text', '正在连接内核…'));
+-    el.append(workspaceEl, settingsPanel.el, coreConnecting);
++
++    // 内核未就绪错误态：等待超时后替代转圈，给出原因与【重试连接】
++    const coreError = ui.el('div', 'core-error');
++    coreError.append(
++      ui.el('div', 'core-error-icon', '!'),
++      ui.el('div', 'core-error-title', '内核未就绪'),
++      ui.el('div', 'core-error-hint', 'core 子进程未上报服务地址（127.0.0.1:7788）。请确认它已启动，然后重试连接。')
++    );
++    coreError.appendChild(
++      ui.createButton({ label: '重试连接', kind: 'primary', onClick: () => actions.retryCore() }).el
++    );
++
++    el.append(workspaceEl, settingsPanel.el, coreConnecting, coreError);
+ 
+     // appStore → 右列：core 地址、项目切换、右侧主视图切换
+     let lastProjectKey = '__init__';
+     let prevMainView = null;
+     store.subscribe((state) => {
+       rightActions.setLan(state.coreLan);
+-      coreConnecting.classList.toggle('core-connecting--visible', !state.coreLoaded || !state.coreLan);
++      coreConnecting.classList.toggle('core-connecting--visible', state.coreStatus === 'connecting');
++      coreError.classList.toggle('core-error--visible', state.coreStatus === 'timeout');
+       const project = state.activeProject ? { id: state.activeProject.id, root: state.activeProject.root, kind: state.activeProject.kind } : null;
+       const projectKey = project ? `${project.id}|${project.root}|${project.kind}` : '';
+       if (projectKey !== lastProjectKey) {
+diff --git a/src/renderer/views/sendBox.js b/src/renderer/views/sendBox.js
+index e15e130..32e5c05 100644
+--- a/src/renderer/views/sendBox.js
++++ b/src/renderer/views/sendBox.js
+@@ -5,10 +5,8 @@
+   const ui = window.soloUi;
+   const views = window.soloViews;
+ 
+-  const mockAgentOptions = [
+-    { id: 'coder', label: 'Agent · coder' },
+-    { id: 'reviewer', label: 'Agent · reviewer' },
+-  ];
++  // Agent 下拉只列 core 里的真实 Agent；没有时给禁用占位，不再用 mock 名称冒充
++  const agentOptionOf = (agent) => ({ id: agent.id, label: `Agent · ${agent.name}(${agent.role})` });
+   const commandItems = [
+     { token: '/side-chat', label: 'Side Chat' },
+     { token: '/spec', label: 'Spec' },
+@@ -344,7 +342,7 @@
+     const agentField = ui.el('div', 'send-field send-field--agent');
+     const agentIcon = ui.el('span', 'send-field-icon');
+     agentIcon.appendChild(ui.icon(ui.icons.users, 11));
+-    const agentSelect = buildSelect('send-select send-agent-select', mockAgentOptions, actions.selectAgent);
++    const agentSelect = buildSelect('send-select send-agent-select', [], actions.selectAgent);
+     const agentChevron = ui.el('span', 'send-field-chevron');
+     agentChevron.appendChild(ui.icon(ui.icons.chevronDown, 9));
+     agentField.append(agentIcon, agentSelect, agentChevron);
+@@ -480,18 +478,25 @@
+ 
+       approveBtn.classList.toggle('send-approve--on', state.autoApprove);
+ 
+-      const options = state.coreLoaded
+-        ? state.agents.map((agent) => ({ id: agent.id, label: `Agent · ${agent.name}(${agent.role})` }))
+-        : mockAgentOptions;
+-      const optionIds = options.map((option) => option.id).join('|');
++      const options = state.agents.map(agentOptionOf);
++      // 无 Agent 时只放一个禁用占位（连接中 / 暂无），不伪造 Agent 名称
++      const display = options.length
++        ? options
++        : [{
++          id: '',
++          label: state.coreStatus === 'ready' ? '暂无 Agent' : (state.coreStatus === 'timeout' ? '内核未就绪' : '正在连接内核…'),
++        }];
++      // 键带 label：占位文案随连接状态变化时也要重填
++      const optionIds = display.map((option) => `${option.id}:${option.label}`).join('|');
+       if (optionIds !== agentOptionIds) {
+         agentOptionIds = optionIds;
+-        fillOptions(agentSelect, options);
++        fillOptions(agentSelect, display);
+       }
+-      if (state.coreLoaded && state.agents.length && !state.agents.some((agent) => agent.id === state.selectedAgent)) {
+-        actions.selectAgent(state.agents[0].id);
++      agentSelect.disabled = !options.length;
++      if (options.length && !options.some((agent) => agent.id === state.selectedAgent)) {
++        actions.selectAgent(options[0].id);
+       }
+-      agentSelect.value = state.selectedAgent;
++      if (options.some((agent) => agent.id === state.selectedAgent)) agentSelect.value = state.selectedAgent;
+ 
+       // 模型按钮：有选中模型显示模型名，否则显示【配置AI模型】
+       const selectedModel = selectors.selectedModelInfo(state);

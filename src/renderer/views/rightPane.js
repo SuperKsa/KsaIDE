@@ -135,14 +135,27 @@
 
     const coreConnecting = ui.el('div', 'core-connecting');
     coreConnecting.append(ui.el('span', 'loading-spinner'), ui.el('span', 'loading-text', '正在连接内核…'));
-    el.append(workspaceEl, settingsPanel.el, coreConnecting);
+
+    // 内核未就绪错误态：等待超时后替代转圈，给出原因与【重试连接】
+    const coreError = ui.el('div', 'core-error');
+    coreError.append(
+      ui.el('div', 'core-error-icon', '!'),
+      ui.el('div', 'core-error-title', '内核未就绪'),
+      ui.el('div', 'core-error-hint', 'core 子进程未上报服务地址（127.0.0.1:7788）。请确认它已启动，然后重试连接。')
+    );
+    coreError.appendChild(
+      ui.createButton({ label: '重试连接', kind: 'primary', onClick: () => actions.retryCore() }).el
+    );
+
+    el.append(workspaceEl, settingsPanel.el, coreConnecting, coreError);
 
     // appStore → 右列：core 地址、项目切换、右侧主视图切换
     let lastProjectKey = '__init__';
     let prevMainView = null;
     store.subscribe((state) => {
       rightActions.setLan(state.coreLan);
-      coreConnecting.classList.toggle('core-connecting--visible', !state.coreLoaded || !state.coreLan);
+      coreConnecting.classList.toggle('core-connecting--visible', state.coreStatus === 'connecting');
+      coreError.classList.toggle('core-error--visible', state.coreStatus === 'timeout');
       const project = state.activeProject ? { id: state.activeProject.id, root: state.activeProject.root, kind: state.activeProject.kind } : null;
       const projectKey = project ? `${project.id}|${project.root}|${project.kind}` : '';
       if (projectKey !== lastProjectKey) {

@@ -5,10 +5,8 @@
   const ui = window.soloUi;
   const views = window.soloViews;
 
-  const mockAgentOptions = [
-    { id: 'coder', label: 'Agent · coder' },
-    { id: 'reviewer', label: 'Agent · reviewer' },
-  ];
+  // Agent 下拉只列 core 里的真实 Agent；没有时给禁用占位，不再用 mock 名称冒充
+  const agentOptionOf = (agent) => ({ id: agent.id, label: `Agent · ${agent.name}(${agent.role})` });
   const commandItems = [
     { token: '/side-chat', label: 'Side Chat' },
     { token: '/spec', label: 'Spec' },
@@ -344,7 +342,7 @@
     const agentField = ui.el('div', 'send-field send-field--agent');
     const agentIcon = ui.el('span', 'send-field-icon');
     agentIcon.appendChild(ui.icon(ui.icons.users, 11));
-    const agentSelect = buildSelect('send-select send-agent-select', mockAgentOptions, actions.selectAgent);
+    const agentSelect = buildSelect('send-select send-agent-select', [], actions.selectAgent);
     const agentChevron = ui.el('span', 'send-field-chevron');
     agentChevron.appendChild(ui.icon(ui.icons.chevronDown, 9));
     agentField.append(agentIcon, agentSelect, agentChevron);
@@ -480,18 +478,25 @@
 
       approveBtn.classList.toggle('send-approve--on', state.autoApprove);
 
-      const options = state.coreLoaded
-        ? state.agents.map((agent) => ({ id: agent.id, label: `Agent · ${agent.name}(${agent.role})` }))
-        : mockAgentOptions;
-      const optionIds = options.map((option) => option.id).join('|');
+      const options = state.agents.map(agentOptionOf);
+      // 无 Agent 时只放一个禁用占位（连接中 / 暂无），不伪造 Agent 名称
+      const display = options.length
+        ? options
+        : [{
+          id: '',
+          label: state.coreStatus === 'ready' ? '暂无 Agent' : (state.coreStatus === 'timeout' ? '内核未就绪' : '正在连接内核…'),
+        }];
+      // 键带 label：占位文案随连接状态变化时也要重填
+      const optionIds = display.map((option) => `${option.id}:${option.label}`).join('|');
       if (optionIds !== agentOptionIds) {
         agentOptionIds = optionIds;
-        fillOptions(agentSelect, options);
+        fillOptions(agentSelect, display);
       }
-      if (state.coreLoaded && state.agents.length && !state.agents.some((agent) => agent.id === state.selectedAgent)) {
-        actions.selectAgent(state.agents[0].id);
+      agentSelect.disabled = !options.length;
+      if (options.length && !options.some((agent) => agent.id === state.selectedAgent)) {
+        actions.selectAgent(options[0].id);
       }
-      agentSelect.value = state.selectedAgent;
+      if (options.some((agent) => agent.id === state.selectedAgent)) agentSelect.value = state.selectedAgent;
 
       // 模型按钮：有选中模型显示模型名，否则显示【配置AI模型】
       const selectedModel = selectors.selectedModelInfo(state);
