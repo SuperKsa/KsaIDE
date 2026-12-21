@@ -5,6 +5,11 @@
   const views = window.soloViews;
 
   const timeText = (ts) => new Date(ts).toTimeString().slice(0, 5);
+  const statusMeta = {
+    open: { text: '进行中', kind: 'info' },
+    paused: { text: '已暂停', kind: 'warn' },
+    ended: { text: '已结束', kind: 'ok' },
+  };
   const roleLabel = (entry) => (entry.role === 'user' ? '我' : entry.role === 'director' ? '产品总监' : entry.speaker || 'Agent');
   const roleBadge = (entry) => {
     if (entry.role === 'director') return { text: '总监', kind: 'ok' };
@@ -66,10 +71,11 @@
       el.classList.toggle('discussion-detail--visible', !!submeeting);
       if (!submeeting) return;
 
-      titleEl.textContent = `子会议：${submeeting.title}`;
       const ended = submeeting.status === 'ended';
-      badgeEl.textContent = ended ? '已结束' : '进行中';
-      badgeEl.className = `solo-badge solo-badge--${ended ? 'ok' : 'info'}`;
+      const meta = statusMeta[submeeting.status] || statusMeta.open;
+      titleEl.textContent = `${submeeting.kind === 'meeting' ? '会议' : '子会议'}：${submeeting.title}`;
+      badgeEl.textContent = meta.text;
+      badgeEl.className = `solo-badge solo-badge--${meta.kind}`;
       concludeBtn.setDisabled(ended);
 
       transcript.innerHTML = '';

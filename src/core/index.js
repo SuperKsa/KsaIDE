@@ -7,6 +7,7 @@ const { createAgentRuntime } = require('./services/agentRuntime');
 const { createApprovalHub } = require('./services/approvalHub');
 const { createArtifactStore } = require('./services/artifactStore');
 const { createFileService } = require('./services/fileService');
+const { createOutlineService } = require('./services/outlineService');
 const { createGitService } = require('./services/gitService');
 const { createTerminalHost } = require('./services/terminalHost');
 const { createSystemMonitor } = require('./services/systemMonitor');
@@ -24,7 +25,8 @@ const approvalHub = createApprovalHub({ eventBus, store }); // store 注入：�
 const artifactStore = createArtifactStore({ store, eventBus });
 
 // 域服务（M3）：全部经内核装配处接入，模块间不互引
-const fileService = createFileService();
+const fileService = createFileService({ eventBus });
+const outlineService = createOutlineService();
 const gitService = createGitService({ root: fileService.rootPath() });
 const terminalHost = createTerminalHost({ eventBus, defaultCwd: fileService.rootPath() });
 const systemMonitor = createSystemMonitor();
@@ -37,10 +39,10 @@ const sendToMain = (payload) => { if (process.send) process.send(payload); };
 // 只有 coreReady 一条管道，事件统一封在该管道下发；payload.event 标事件名，
 // 附带 lan 是为了维持 coreReady 通道契约（main 按 channel 缓存补发，事件可能顶替 coreReady 被补发）
 const stateEvents = ['taskCreated', 'taskUpdated', 'sessionStateChanged', 'subtaskAdvanced',
-  'discussionCreated', 'messageSent', 'messageWithdrawn', 'submeetingConvened', 'submeetingConcluded',
+  'discussionCreated', 'messageSent', 'messageWithdrawn', 'submeetingConvened', 'submeetingConcluded', 'submeetingUpdated',
   // M5：并行执行 / 审批 / 产出物（M5-ui 经同一下发口渲染团队·审批·产出物 TAB）
-  'agentStarted', 'agentProgress', 'agentFinished',
-  'approvalRequested', 'approvalDecided', 'approvalAutoApproved', 'artifactRegistered'];
+  'agentStarted', 'agentProgress', 'agentFinished', 'agentStep',
+  'approvalRequested', 'approvalDecided', 'approvalAutoApproved', 'artifactRegistered', 'fileSnapshotRecorded'];
 for (const eventName of stateEvents) {
   eventBus.subscribe(eventName, (data) => {
     sendToMain({ channel: 'coreReady', payload: { event: eventName, data, lan: lanAddress } });
@@ -50,6 +52,10 @@ for (const eventName of stateEvents) {
 // 会话状态活动条目迁入讨论室（M2ui 本地占位按计划迁移）：落默认讨论的消息流
 eventBus.subscribe('sessionStateChanged', (session) => {
   discussionHub.logSessionActivity(session, () => {});
+});
+// 精修：agent 步骤完成即落默认讨论消息（步骤持久化，左列活动流回读展示）
+eventBus.subscribe('agentStep', (step) => {
+  if (step.status === 'done') discussionHub.logAgentStep(step, () => {});
 });
 
 // channel 名须与 main 的 ipcChannels 键名一致，main 据此查表转发给 renderer
@@ -65,7 +71,7 @@ eventBus.subscribe('lanListening', (lan) => {
 discussionHub.seed(() => {
   orchestrator.seedDemo(() => {
     startLanServer(eventBus, orchestrator, {
-      fileService, gitService, terminalHost, systemMonitor, discussionHub,
+      fileService, outlineService, gitService, terminalHost, systemMonitor, discussionHub,
       agentRuntime, approvalHub, artifactStore,
     });
   });

@@ -5,7 +5,9 @@ const ipcChannels = {
   rendererReady: 'solo/rendererReady', // 渲染层就绪（renderer → main，用于补发缓存的 core 消息）
   windowMinimize: 'solo/windowMinimize', // 窗口最小化（renderer → main）
   windowMaximize: 'solo/windowMaximize', // 窗口最大化/还原（renderer → main）
-  windowClose: 'solo/windowClose', // 窗口关闭（renderer → main）
+  windowClose: 'solo/windowClose', // 窗口关闭（renderer → main，主进程拦截后回发 quitRequested 走确认）
+  quitRequested: 'solo/quitRequested', // 退出确认请求（main → renderer）
+  windowForceClose: 'solo/windowForceClose', // 确认退出后强制关闭（renderer → main）
 };
 
 module.exports = { ipcChannels };

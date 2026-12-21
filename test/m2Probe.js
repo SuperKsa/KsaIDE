@@ -1,5 +1,6 @@
 // M2 验收探针：以真实 preload 加载渲染层，断言 store 订阅与 DOM 同步——
 // REST 快照入库 → 状态行/上弹面板重渲染；coreEvent → 按钮态与活动流条目重渲染
+// 第 6 轮精修适配：发送按钮改为图标按钮 .send-btn[data-state]（无 .send-state），底栏控件改为 .send-approve / .send-select
 // 运行：npx electron test/m2Probe.js（不拉起 core-host，退出码 0=全部通过）
 const { app, BrowserWindow } = require('electron');
 const path = require('node:path');
@@ -15,11 +16,13 @@ const probeScript = `(async () => {
   const { store, actions, selectors } = window.soloStores.appStore;
   const leftText = () => q('.task-status-row .solo-statusbar-left').textContent;
   const segs = () => qa('.task-status-row .solo-statusbar-seg');
-  const sendBtn = () => qa('.send-footer .solo-btn')[0];
+  const sendBtn = () => q('.send-btn');
+  const sendIsStop = () => !!sendBtn() && sendBtn().dataset.state === 'stop' && sendBtn().classList.contains('send-btn--running');
+  const sendIsSend = () => !!sendBtn() && sendBtn().dataset.state === 'send' && sendBtn().getAttribute('aria-label') === '发送';
 
   // 1) 首帧：订阅即渲染，无 core 数据时状态行归零
   check('首帧状态行 0/0', leftText().includes('任务 0/0'));
-  check('首帧发送态就绪', q('.send-state').textContent === '就绪');
+  check('首帧发送态就绪', sendIsSend() && !q('.send-state'));
 
   // 2) REST 快照入库（loadCore 落库入口）→ 状态行/分段/上弹面板同步
   actions.applySnapshot({
@@ -34,7 +37,7 @@ const probeScript = `(async () => {
   check('团队段=agents 真数 2', segs()[0].textContent === '团队2');
   check('产出物/终端段=0（端点未开）', segs()[1].textContent === '产出物0' && segs()[2].textContent === '终端0');
   check('mainSession 选择器选中 s1', selectors.mainSession(store.get()).id === 's1');
-  check('running→按钮停止态', sendBtn().textContent.includes('停止') && q('.send-state').textContent.includes('讨论中'));
+  check('running→按钮停止态', sendIsStop() && sendBtn().title.includes('停止') && !q('.send-state'));
 
   segs()[0].click();
   check('上弹面板打开', q('.task-popup').classList.contains('task-popup--visible'));
@@ -50,7 +53,7 @@ const probeScript = `(async () => {
     lan: null,
   });
   await sleep(30);
-  check('paused→按钮发送态+已暂停', sendBtn().textContent.includes('发送') && q('.send-state').textContent === '已暂停');
+  check('paused→按钮发送态', sendIsSend() && selectors.mainSession(store.get()).status === 'paused' && !q('.send-state'));
 
   actions.handleCoreEvent({
     event: 'sessionStateChanged',
@@ -58,7 +61,7 @@ const probeScript = `(async () => {
     lan: null,
   });
   await sleep(30);
-  check('再启动→按钮恢复停止态', sendBtn().textContent.includes('停止') && q('.send-state').textContent.includes('讨论中'));
+  check('再启动→按钮恢复停止态', sendIsStop() && sendBtn().title.includes('停止'));
 
   // 4) 发送框底栏三控件
   check('自动批准初始关', !q('.send-approve').classList.contains('send-approve--on'));
@@ -86,6 +89,7 @@ const probeScript = `(async () => {
 })()`;
 
 app.whenReady().then(() => {
+  const consoleIssues = [];
   const win = new BrowserWindow({
     width: 1280,
     height: 800,
@@ -97,6 +101,10 @@ app.whenReady().then(() => {
       backgroundThrottling: false,
     },
   });
+  win.webContents.on('console-message', (_event, level, message) => {
+    const isError = typeof level === 'string' ? level === 'error' : level >= 3;
+    if (isError) consoleIssues.push(message);
+  });
   win.loadFile(path.join(__dirname, '..', 'src', 'renderer', 'index.html'));
   win.webContents.on('did-finish-load', () => {
     setTimeout(() => {
@@ -105,8 +113,10 @@ app.whenReady().then(() => {
         .then((results) => {
           results.forEach((item) => console.log(`${item.ok ? 'PASS' : 'FAIL'} ${item.name}`));
           const failed = results.filter((item) => !item.ok);
+          console.log(`渲染层 console 错误 ${consoleIssues.length} 条`);
+          consoleIssues.slice(0, 10).forEach((message) => console.log(`[console.error] ${message}`));
           console.log(`探针完成：${results.length - failed.length}/${results.length} 通过`);
-          app.exit(failed.length ? 1 : 0);
+          app.exit(failed.length || consoleIssues.length ? 1 : 0);
         })
         .catch((error) => {
           console.error('探针执行异常：', error);

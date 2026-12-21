@@ -16,7 +16,7 @@ function findLanIp() {
 
 function startLanServer(eventBus, orchestrator, services) {
   const {
-    fileService, gitService, terminalHost, systemMonitor, discussionHub,
+    fileService, outlineService, gitService, terminalHost, systemMonitor, discussionHub,
     agentRuntime, approvalHub, artifactStore,
   } = services;
   // 多实例并行开发时端口可能被占：7788 → 7890 → 7910 顺延
@@ -32,6 +32,8 @@ function startLanServer(eventBus, orchestrator, services) {
   };
 
   const get = (path, fn) => ({ method: 'GET', path, handle: (ctx) => ({ code: 200, data: fn(ctx) }) });
+  // 裸字节 GET：handle 返回 result.raw = { contentType, buffer }，由 respond 直接写出二进制
+  const rawGet = (path, fn) => ({ method: 'GET', path, handle: (ctx) => ({ code: 200, raw: fn(ctx) }) });
   // 字段校验收在路由边界：缺字段 400；状态机非法迁移 409 / 实体缺失 404 由外层统一翻译
   const post = (path, fields, fn) => ({
     method: 'POST',
@@ -87,9 +89,14 @@ function startLanServer(eventBus, orchestrator, services) {
         if (!body || body.path === undefined || body.content === undefined) {
           return { code: 400, data: { error: '缺少字段: path/content' } };
         }
-        return { code: 200, data: fileService.write(body.path, body.content, echo) };
+        return { code: 200, data: fileService.write(body.path, body.content, echo, { source: body.source }) };
       },
     },
+    // 精修：大纲 / 时间线（快照）/ 快照详情 / 媒体原始字节
+    get('/api/file/outline', (ctx) => outlineService.outline(ctx.query.get('path'), echo)),
+    get('/api/file/timeline', (ctx) => fileService.timeline(ctx.query.get('path'), echo)),
+    get('/api/file/snapshot/:id', (ctx) => fileService.snapshot(ctx.params.id, echo)),
+    rawGet('/api/file/raw', (ctx) => fileService.raw(ctx.query.get('path'), echo)),
     post('/api/file/rename', ['from', 'to'], (body) => fileService.rename(body.from, body.to, echo)),
     post('/api/file/remove', ['path'], (body) => fileService.remove(body.path, echo)),
     post('/api/file/create', ['path', 'kind'], (body) => fileService.create(body.path, body.kind, echo)),
@@ -160,6 +167,8 @@ function startLanServer(eventBus, orchestrator, services) {
     { method: 'GET', path: '/api/submeetings/:id', handle: ({ params }) => ({ code: 200, data: discussionHub.getSubmeeting(params.id, echo) }) },
     post('/api/submeetings/:id/speak', ['content'], (body, params) =>
       discussionHub.speak(params.id, { role: body.role, speaker: body.speaker, content: body.content }, echo)),
+    post('/api/submeetings/:id/pause', [], (body, params) => discussionHub.pause(params.id, echo)),
+    post('/api/submeetings/:id/resume', [], (body, params) => discussionHub.resume(params.id, echo)),
     post('/api/submeetings/:id/conclude', ['conclusion'], (body, params) => discussionHub.conclude(params.id, { conclusion: body.conclusion }, echo)),
 
     // —— 多 Agent 并行运行时（agentRuntime）——
@@ -232,6 +241,14 @@ function startLanServer(eventBus, orchestrator, services) {
   }
 
   function respond(response, result) {
+    // 精修：媒体原始字节（/api/file/raw）：直接写 Content-Type/Content-Length + buffer
+    if (result.raw) {
+      response.writeHead(200, {
+        'Content-Type': result.raw.contentType, 'Content-Length': result.raw.buffer.length, ...corsHeaders,
+      });
+      response.end(result.raw.buffer);
+      return;
+    }
     response.writeHead(result.code, { 'Content-Type': 'application/json', ...corsHeaders });
     response.end(JSON.stringify(result.data));
   }

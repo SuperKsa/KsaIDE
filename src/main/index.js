@@ -7,6 +7,7 @@ const { ipcChannels } = require('./ipcChannels');
 
 let mainWindow;
 let coreHost;
+let allowClose = false; // 关闭闸：false 时拦截 close 并请渲染层弹退出确认
 // core 已送达但 renderer 可能尚未加载的消息缓存，renderer 就绪后补发
 const deliveredCoreMessages = new Map();
 
@@ -22,6 +23,12 @@ function createMainWindow() {
     },
   });
   mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+  // 标题栏关闭 / 系统关闭统一经此拦截：未确认前阻止关闭并发 quitRequested
+  mainWindow.on('close', (event) => {
+    if (allowClose) return;
+    event.preventDefault();
+    mainWindow.webContents.send(ipcChannels.quitRequested);
+  });
 }
 
 function startCoreHost() {
@@ -51,6 +58,10 @@ function wireIpc() {
     else mainWindow.maximize();
   });
   ipcMain.on(ipcChannels.windowClose, () => mainWindow.close());
+  ipcMain.on(ipcChannels.windowForceClose, () => {
+    allowClose = true;
+    mainWindow.close();
+  });
 }
 
 // M1 验收辅助：SOLO_SCREENSHOT=1 时启动数秒后抓整窗截图存档并退出（仅验收用，不进常规启动路径）

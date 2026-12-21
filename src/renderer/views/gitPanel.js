@@ -1,17 +1,17 @@
-// git 面板视图：分支 + 变更列表（status）+ 选中文件差异（diff）+ 提交输入（commit）
-// 挂在文件区 TAB 标题栏下方，显隐由 gitOpen 控制（rightPane 切 class），内容随 store 增量刷新
+// 源代码管理视图（原 git 面板）：分支 + 变更列表（status）+ 选中文件差异（diff）+ 提交输入（commit）
+// 精修：合并进资源管理器侧栏 TAB，作为 .source-control-view 内容，显隐由 sidebarTab 控制（explorerPanel 切类）
 (function () {
   const ui = window.soloUi;
   const views = window.soloViews;
 
   views.createGitPanel = ({ store, actions }) => {
-    const el = ui.el('div', 'git-panel');
+    const el = ui.el('div', 'source-control-view');
 
     const head = ui.el('div', 'git-head');
     const branchEl = ui.el('span', 'git-branch', '未连接');
     const tipEl = ui.el('span', 'git-tip');
-    const refreshBtn = ui.createButton({ label: '刷新', onClick: actions.refreshGit });
-    head.append(branchEl, tipEl, refreshBtn.el);
+    const refreshBtn = ui.createIconButton({ iconName: 'refresh', title: '刷新变更', onClick: actions.refreshGit });
+    head.append(ui.icon(ui.icons.git, 13), branchEl, tipEl, refreshBtn.el);
 
     const statusList = ui.el('div', 'git-status');
     const diffPre = ui.el('pre', 'git-diff');
@@ -37,6 +37,8 @@
 
     el.append(head, statusList, diffPre, commitRow);
 
+    let selectedPath = null; // 变更列表选中项（本地视图态）
+
     const renderStatus = (git) => {
       branchEl.textContent = git ? `分支 ${git.branch}` : '未连接';
       statusList.innerHTML = '';
@@ -45,10 +47,14 @@
         return;
       }
       git.files.forEach((file) => {
-        const row = ui.el('div', 'git-status-row');
+        const row = ui.el('div', `git-status-row${file.path === selectedPath ? ' git-status-row--active' : ''}`);
         row.appendChild(ui.el('span', 'git-code', file.code));
         row.appendChild(ui.el('span', 'git-path', file.path));
-        row.addEventListener('click', () => actions.selectGitFile(file.path));
+        row.addEventListener('click', () => {
+          selectedPath = file.path;
+          renderStatus(store.get().git);
+          actions.selectGitFile(file.path);
+        });
         statusList.appendChild(row);
       });
     };

@@ -21,4 +21,12 @@ contextBridge.exposeInMainWorld('soloBridge', {
   windowClose: () => {
     ipcRenderer.send(ipcChannels.windowClose);
   },
+  // 主进程拦截关闭后请求渲染层弹退出确认
+  onQuitRequested: (handler) => {
+    ipcRenderer.on(ipcChannels.quitRequested, () => handler());
+  },
+  // 退出确认通过后强制关闭（主进程放行 close）
+  windowForceClose: () => {
+    ipcRenderer.send(ipcChannels.windowForceClose);
+  },
 });

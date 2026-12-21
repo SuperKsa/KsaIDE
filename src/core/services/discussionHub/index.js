@@ -3,7 +3,22 @@
 // - 撤回 = 消息置 withdrawn 占位并剔出上下文预算；重编辑 = 撤回原件（若在场）再重发为新消息
 // - 上下文治理：digest() 只带最近 N 条 + 被引用条目，对应原话"剔除老旧过时信息再带入 agent"
 // - 产品总监响应集中在 directorPolicy 单一函数（M4 规则化模拟，M5 接真 agent）
+// - 精修：submeeting 分 kind:'submeeting'|'meeting'，会议按角色 800ms 节拍模拟发言，可暂停/恢复/插话/收敛
 const { directorPolicy } = require('./directorPolicy');
+
+// 会议模拟节拍（ms）与角色发言模板（表驱动，表外角色走通用句）
+const meetingBeatMs = 800;
+const roleLines = {
+  产品总监: (topic) => `先对齐目标：围绕「${topic}」明确范围与优先级。`,
+  架构师: (topic) => `建议拆分模块边界、控制耦合，让「${topic}」可持续演进。`,
+  'UI 设计师': (topic) => `界面保持紧凑密度与一致交互，让「${topic}」体验连贯。`,
+  测试工程师: (topic) => `验收覆盖关键路径与边界场景，确保「${topic}」质量可控。`,
+  前端开发: (topic) => `前端按组件粒度逐项过「${topic}」，补齐交互细节。`,
+  服务端开发: (topic) => `服务端理清接口与状态流，保障「${topic}」稳定可观测。`,
+  评审: (topic) => `从评审视角检查风险点，确认「${topic}」方案可验收。`,
+  开发工程师: (topic) => `拆成可执行的小步，逐步落地「${topic}」。`,
+};
+const meetingLine = (speaker, topic) => (roleLines[speaker] || ((text) => `${speaker}：围绕「${text}」给出可执行建议。`))(topic);
 
 function createDiscussionHub({ store, eventBus }) {
   const echo = (value) => value;
@@ -69,6 +84,7 @@ function createDiscussionHub({ store, eventBus }) {
       status: 'sent',
       contextBudget: true, // 上下文预算标记：false = 已剔除，不带入 agent
       reEditOf: fields.reEditOf || null,
+      meta: fields.meta || null, // 精修：结构化元信息（如 agent 步骤 { stepKind, agentId, taskId, status }）
     };
     const stored = store.insert('messages', message, echo);
     eventBus.publish('messageSent', stored);
@@ -84,7 +100,7 @@ function createDiscussionHub({ store, eventBus }) {
       content: input.content,
       reEditOf: input.reEditOf,
     });
-    // 产品总监规则响应：需求类消息 → 理解确认 + 子会议分配（可同步召集子会议）
+    // 产品总监规则响应：需求类消息 → 理解确认 + 子会议分配；开会/难题 → 会议实体
     const plan = directorPolicy(message);
     let reply = null;
     let submeeting = null;
@@ -134,12 +150,52 @@ function createDiscussionHub({ store, eventBus }) {
     return cb({ items, total: rows.length, hasMore: scope.length > items.length });
   }
 
-  // —— submeeting：召集 / 插话 / 收敛 ——
+  // —— submeeting：召集 / 插话 / 暂停 / 恢复 / 收敛 ——
+  // 模拟会议的定时器句柄：submeetingId → { id, index, timer }（内存态，暂停时停表保留 index）
+  const meetingRuns = new Map();
+
+  const mkUtter = (fields) => ({
+    id: mkId('utter'), role: fields.role, speaker: fields.speaker || null, content: fields.content, ts: Date.now(),
+  });
+
+  // 统一落下 submeeting 变更并广播 submeetingUpdated（payload = 完整子会议实体含 transcript）
+  function commitSub(id, patch, concluded) {
+    const stored = store.update('submeetings', id, patch, echo);
+    eventBus.publish('submeetingUpdated', stored);
+    if (concluded) eventBus.publish('submeetingConcluded', stored);
+    return stored;
+  }
+
+  function armMeeting(run) {
+    run.timer = setTimeout(() => stepMeeting(run), meetingBeatMs);
+  }
+
+  // 会议节拍：按 roles 顺序逐条发言 → 全部说完由产品总监收敛并结束
+  function stepMeeting(run) {
+    const sub = all('submeetings').find((item) => item.id === run.id);
+    if (!sub || sub.status !== 'open') return; // 暂停/收敛由对应入口停表并清理
+    const topic = sub.agenda || sub.title;
+    if (run.index < sub.roles.length) {
+      const speaker = sub.roles[run.index];
+      run.index += 1;
+      const entry = mkUtter({ role: 'agent', speaker, content: meetingLine(speaker, topic) });
+      commitSub(run.id, { transcript: [...sub.transcript, entry] });
+      armMeeting(run);
+      return;
+    }
+    const conclusion = `会议结论：围绕「${topic}」已达成共识，按各角色分工推进落地。`;
+    const entry = mkUtter({ role: 'director', speaker: '产品总监', content: conclusion });
+    meetingRuns.delete(run.id);
+    commitSub(run.id, { transcript: [...sub.transcript, entry], conclusion, status: 'ended' }, true);
+  }
+
   function conveneInternal(input) {
+    const kind = input.kind || 'submeeting';
     const submeeting = {
       id: mkId('submeeting'),
       discussionId: input.discussionId,
       title: input.title,
+      kind,
       conclusion: '',
       status: 'open',
       roles: input.roles || [],
@@ -149,6 +205,12 @@ function createDiscussionHub({ store, eventBus }) {
     };
     const stored = store.insert('submeetings', submeeting, echo);
     eventBus.publish('submeetingConvened', stored);
+    eventBus.publish('submeetingUpdated', stored);
+    if (kind === 'meeting' && stored.roles.length) {
+      const run = { id: stored.id, index: 0, timer: null };
+      meetingRuns.set(stored.id, run);
+      armMeeting(run);
+    }
     return stored;
   }
 
@@ -157,34 +219,56 @@ function createDiscussionHub({ store, eventBus }) {
     return cb(conveneInternal(input));
   }
 
-  // 成员/用户插话：追加进子会议 transcript（列表卡片的过程即此）
+  // 成员/用户插话：open/paused 均可追加 transcript，广播 submeetingUpdated；已结束 409
   function speak(submeetingId, input, cb) {
     const submeeting = mustFind('submeetings', submeetingId, 'submeeting');
-    if (submeeting.status !== 'open') fail('子会议已结束', 409);
-    const entry = { id: mkId('utter'), role: input.role || 'user', speaker: input.speaker || null, content: input.content, ts: Date.now() };
-    const stored = store.update('submeetings', submeetingId, { transcript: [...submeeting.transcript, entry] }, echo);
+    if (submeeting.status === 'ended') fail('子会议已结束', 409);
+    const entry = mkUtter({ role: input.role || 'user', speaker: input.speaker, content: input.content });
+    return cb(commitSub(submeetingId, { transcript: [...submeeting.transcript, entry] }));
+  }
+
+  // 暂停：仅 open 可暂停；停模拟定时器，已发言保留
+  function pause(submeetingId, cb) {
+    const submeeting = mustFind('submeetings', submeetingId, 'submeeting');
+    if (submeeting.status !== 'open') fail('子会议当前状态不能暂停', 409);
+    const run = meetingRuns.get(submeetingId);
+    if (run) { clearTimeout(run.timer); run.timer = null; }
+    return cb(commitSub(submeetingId, { status: 'paused' }));
+  }
+
+  // 恢复：仅 paused 可恢复；续跑未完成的会议节拍
+  function resume(submeetingId, cb) {
+    const submeeting = mustFind('submeetings', submeetingId, 'submeeting');
+    if (submeeting.status !== 'paused') fail('子会议当前状态不能恢复', 409);
+    const stored = commitSub(submeetingId, { status: 'open' });
+    const run = meetingRuns.get(submeetingId);
+    if (run) armMeeting(run);
     return cb(stored);
   }
 
+  // 手动收敛：ended 前（open/paused）均可；停定时器并广播 updated + concluded
   function conclude(submeetingId, input, cb) {
     const submeeting = mustFind('submeetings', submeetingId, 'submeeting');
-    if (submeeting.status !== 'open') fail('子会议已结束', 409);
-    const stored = store.update('submeetings', submeetingId, { conclusion: input.conclusion, status: 'ended' }, echo);
-    eventBus.publish('submeetingConcluded', stored);
-    return cb(stored);
+    if (submeeting.status === 'ended') fail('子会议已结束', 409);
+    const run = meetingRuns.get(submeetingId);
+    if (run) { clearTimeout(run.timer); meetingRuns.delete(submeetingId); }
+    return cb(commitSub(submeetingId, { conclusion: input.conclusion, status: 'ended' }, true));
   }
 
-  // 列表只要 标题+结论+状态（+参与角色），过程按详情单独取
+  // 旧数据无 kind 时补默认值
+  const withKind = (item) => ({ kind: 'submeeting', ...item });
+
+  // 列表只要 标题+结论+状态（+kind/roles），过程按详情单独取
   function listSubmeetings(discussionId, cb) {
     mustFind('discussions', discussionId, 'discussion');
     const items = all('submeetings')
       .filter((item) => item.discussionId === discussionId)
       .sort((a, b) => a.createdAt - b.createdAt)
-      .map(({ transcript, ...rest }) => rest);
+      .map(({ transcript, ...rest }) => withKind(rest));
     return cb(items);
   }
 
-  function getSubmeeting(id, cb) { return cb(mustFind('submeetings', id, 'submeeting')); }
+  function getSubmeeting(id, cb) { return cb(withKind(mustFind('submeetings', id, 'submeeting'))); }
 
   // —— 上下文治理：投递给 agent 前的摘要 ——
   // 原话："在带入上下文之前应该先分析并剔除老旧过时信息，及时调整推进方向，不污染上下文"
@@ -231,6 +315,19 @@ function createDiscussionHub({ store, eventBus }) {
     return cb(stored);
   }
 
+  // Agent 执行步骤完成落默认讨论消息（精修：步骤持久化展示，content 为「标题 · 细节」，meta 带步骤元信息）
+  function logAgentStep(step, cb) {
+    const target = openDiscussions()[0];
+    const stored = insertMessage({
+      discussionId: target.id,
+      role: 'agent',
+      speaker: 'core',
+      content: `${step.title} · ${step.detail}`,
+      meta: { stepKind: step.kind, agentId: step.agentId, taskId: step.taskId, status: 'done' },
+    });
+    return cb(stored);
+  }
+
   // 首启种子：无讨论时建默认讨论（第一条讨论即默认讨论），已有数据则跳过
   function seed(cb) {
     if (orderedDiscussions().length) return cb();
@@ -240,8 +337,8 @@ function createDiscussionHub({ store, eventBus }) {
   return {
     createDiscussion, listDiscussions, renameDiscussion, closeDiscussion,
     sendMessage, withdrawMessage, reEditMessage, listMessages,
-    convene, speak, conclude, listSubmeetings, getSubmeeting,
-    digest, logSessionActivity, seed,
+    convene, speak, pause, resume, conclude, listSubmeetings, getSubmeeting,
+    digest, logSessionActivity, logAgentStep, seed,
   };
 }
 

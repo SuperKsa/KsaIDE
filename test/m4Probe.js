@@ -1,6 +1,8 @@
 // M4 验收探针：fork 真实 core → 以真实 preload 起渲染层 → 讨论室全流程白盒断言
 // 覆盖：讨论 TAB 真实数据/新建/切换/重命名、发送→总监自动分配、子会议卡片→详情态→插话→收敛、
 //       撤回占位、编辑重发、会话活动条目迁移、发送⇄停止语义、渲染层 console 错误
+// 第 6 轮精修适配：消息流新 DOM（.msg-user-bubble / .ai-card / .activity-row / .run-card / .approval-card / .step-row）
+//       发送框为图标按钮 .send-btn[data-state]（无 .send-state，无按钮文字）
 // 运行：npx electron test/m4Probe.js（退出码 0=全部通过；产出 docs/screenshots/m4-*.png 三张）
 const { app, BrowserWindow, ipcMain } = require('electron');
 const { fork } = require('node:child_process');
@@ -44,11 +46,11 @@ const probeScript = `(async () => {
     body: body ? JSON.stringify(body) : undefined,
   }).then((r) => r.json());
   const tabTitles = () => qa('.discussion-tabs .solo-tab .solo-tab-title').map((n) => n.textContent);
-  const cardTitles = () => qa('.message-list .solo-card-title').map((n) => n.textContent);
-  const cardBodies = () => qa('.message-list .msg-body').map((n) => n.textContent);
-  const badges = () => qa('.message-list .solo-badge').map((n) => n.textContent);
-  // 按实体 id 定位卡片（discussionStream 给每张卡挂了 data-item-id），重跑不串数据
+  // 旧会话活动条目（speaker==='core' 无 meta）以 muted .activity-row 展示，动作标题取 .activity-title
+  const activityTitles = () => qa('.message-list .activity-row .activity-title').map((n) => n.textContent);
+  // 按实体 id 定位卡片（discussionStream / meetingCard 给每张卡挂了 data-item-id），重跑不串数据
   const cardById = (id) => qa('.message-list .solo-card').find((c) => c.dataset.itemId === id);
+  const sendBtn = () => q('.send-btn');
   const detailVisible = () => q('.discussion-detail').classList.contains('discussion-detail--visible');
   const detailBtn = (text) => qa('.detail-header .solo-btn').find((b) => b.textContent.includes(text));
   const modalBtn = (text) => qa('.solo-modal-footer .solo-btn').find((b) => b.textContent.includes(text));
@@ -107,8 +109,8 @@ const probeScript = `(async () => {
     await api('/api/sessions/' + session.id + '/start', {});
     expectedActivity = '会话已启动';
   }
-  const activityShown = await until(() => cardTitles().includes(expectedActivity), 6000);
-  check('会话活动条目落讨论流', !!activityShown, expectedActivity + ' || cards=' + cardTitles().join('|'));
+  const activityShown = await until(() => activityTitles().includes(expectedActivity), 6000);
+  check('会话活动条目落讨论流', !!activityShown, expectedActivity + ' || activities=' + activityTitles().join('|'));
   // 等 store 真正反映本次状态迁移（活动卡可能由上一轮的旧条目提前满足断言，不能作为同步依据）
   const targetStatus = expectedActivity === '会话已暂停' ? 'paused' : 'running';
   await until(() => {
@@ -135,8 +137,10 @@ const probeScript = `(async () => {
     clickSession = selectors.mainSession(store.get());
     clickLan = store.get().coreLan;
     clickDisc = store.get().activeDiscussionId;
-    sendInput.value = '探针需求：验证总监自动分配子会议';
-    qa('.send-footer .solo-btn')[0].click();
+    // 第 6 轮精修：directorPolicy 会议关键词优先且含「会议」，消息文案避开「会议/子会议」字样，
+    // 仍以「需求」类消息验证总监【理解确认】/【子会议分配】→ kind:'submeeting' 的原 M4 语义
+    sendInput.value = '探针需求：验证总监自动分配角色席位';
+    sendBtn().click(); // 精修发送框：图标按钮 .send-btn（非 running 时走发送）
     sentMsg = await until(() => selectors.currentMessages(store.get())
       .find((m) => m.role === 'user' && m.content.includes('探针需求') && m.ts >= sendBaseline), 4000);
   }
@@ -152,26 +156,38 @@ const probeScript = `(async () => {
     return results;
   }
   const sentCard = await until(() => (sentMsg ? cardById(sentMsg.id) : null));
-  check('消息渲染进活动流', !!sentCard);
+  check('消息渲染进活动流', !!sentCard && !!sentCard.querySelector('.msg-user-bubble'));
 
   // 6) 产品总监规则响应：理解确认 + 子会议分配自动出现（本轮发送之后的回复）
   const directorMsg = await until(() => selectors.currentMessages(store.get())
     .find((m) => m.role === 'director' && m.ts >= sendBaseline && m.content.includes('【子会议分配】')), 6000);
   check('director 自动分配回复出现', !!directorMsg, directorMsg ? directorMsg.id : '超时');
   const directorCard = await until(() => (directorMsg ? cardById(directorMsg.id) : null));
-  check('director 消息角色徽标 总监', !!directorCard && !!Array.from(directorCard.querySelectorAll('.solo-badge')).find((b) => b.textContent === '总监'));
+  // 精修后总监回复为 .ai-card（data-role=director），角色名在 .ai-head .ai-name，正文 .ai-body 保留【段】结构化排版
+  check('director 消息角色标识 产品总监', !!directorCard && directorCard.classList.contains('ai-card')
+    && directorCard.dataset.role === 'director'
+    && !!directorCard.querySelector('.ai-head .ai-name')
+    && directorCard.querySelector('.ai-name').textContent.includes('产品总监')
+    && directorCard.querySelector('.ai-body').textContent.includes('【子会议分配】'),
+    directorCard && directorCard.querySelector('.ai-name') ? directorCard.querySelector('.ai-name').textContent : '超时');
   const subMeeting = await until(() => selectors.currentSubmeetings(store.get()).find((s) => s.createdAt >= sendBaseline), 6000);
   const subCard = await until(() => (subMeeting ? cardById(subMeeting.id) : null));
-  check('子会议卡片（标题+状态徽标）', !!subCard && subCard.textContent.includes('子会议：')
-    && !!subCard.querySelector('.solo-badge'), subMeeting ? subMeeting.title : '超时');
+  // 精修后子会议/会议卡片统一为 .run-card[data-submeeting-id][data-kind]，头含 .run-card-title 与状态徽标 .run-badge.solo-badge
+  check('子会议卡片（标题+状态徽标）', !!subCard && subCard.classList.contains('run-card')
+    && subCard.dataset.kind === 'submeeting'
+    && !!subCard.querySelector('.run-card-title') && subCard.querySelector('.run-card-title').textContent.includes('子会议')
+    && !!subCard.querySelector('.run-badge.solo-badge'), subMeeting ? subMeeting.title : '超时');
   if (!subCard) return results; // 流程断点：已记录失败项，直接交卷（避免空引用吞掉结果）
 
-  // 7) 发送⇄停止语义不变：发送后会话 running → 按钮停止态
-  const stopShown = await until(() => qa('.send-footer .solo-btn')[0].textContent.includes('停止'), 6000);
-  check('发送后 running→停止态', !!stopShown);
+  // 7) 发送⇄停止语义不变：发送后会话 running → 图标按钮切停止态（data-state=stop，红色方块）
+  const stopShown = await until(() => sendBtn().dataset.state === 'stop' && sendBtn().classList.contains('send-btn--running'), 6000);
+  check('发送后 running→停止态', !!stopShown, 'state=' + sendBtn().dataset.state);
 
   // 截图 B：消息流含 director 分配 + 子会议卡片
   await sleep(300);
+  const streamList = q('.message-list');
+  if (streamList) streamList.scrollTop = streamList.scrollHeight;
+  await sleep(150);
   await shoot('m4-director-stream');
 
   // 8) 点击子会议卡片 → 左列详情态（带返回）

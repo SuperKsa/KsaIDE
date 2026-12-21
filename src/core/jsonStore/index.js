@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 function createJsonStore() {
-  const dataDir = path.join(__dirname, '..', '..', '..', 'data'); // → solo-studio/data/（已 gitignore）
+  const dataDir = process.env.SOLO_DATA_DIR || path.join(__dirname, '..', '..', '..', 'data'); // → solo-studio/data/（已 gitignore）；并行自测可用 SOLO_DATA_DIR 隔离
   const filePath = path.join(dataDir, 'store.json');
   const clone = (value) => JSON.parse(JSON.stringify(value));
 

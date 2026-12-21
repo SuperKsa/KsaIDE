@@ -1,5 +1,5 @@
 // 终端区视图：xterm 实例 + SSE 输出流 + 输入回传（每终端一份，视图私有缓存不进 store）
-// SSE 断开由 EventSource 自动重连；终端退出事件到达即关流
+// SSE 断开由 EventSource 自动重连；终端退出事件到达即关流；终端区高度拖拽变化时重新 fit
 (function () {
   const ui = window.soloUi;
   const views = window.soloViews;
@@ -7,6 +7,7 @@
   views.createTerminalView = ({ store, actions, mount }) => {
     const entries = new Map(); // 终端 id → { term, fitAddon, es, host }
     let activeId = null;
+    let prevHeight = 0;
 
     const ensureEntry = (id) => {
       if (entries.has(id)) return entries.get(id);
@@ -60,6 +61,12 @@
       const liveIds = new Set(state.terminals.map((terminal) => terminal.id));
       for (const id of [...entries.keys()]) {
         if (!liveIds.has(id)) release(id); // 被关闭的终端：断流 + 释放 xterm
+      }
+
+      // 终端区拖拽改高：下一帧等布局落定后再 fit，行列跟上新尺寸
+      if (state.terminalHeight !== prevHeight) {
+        prevHeight = state.terminalHeight;
+        requestAnimationFrame(fitActive);
       }
 
       if (state.activeTerminalId !== activeId) {

@@ -2,6 +2,7 @@
 // 覆盖：子任务事件回流入 store、上弹三 TAB 真数、【启动团队执行】按钮态流转（启动→暂停→恢复→停止）、
 //       多 agent 并行进度与挂起冻结、任务级联 stopped、completed 重复 runTeam 409（REST+UI 两条）、
 //       审批卡片批准/拒绝徽标、自动批准 toggle 真请求、新建 Agent 入口、终端行跳转高亮、渲染层 console 错误
+// 第 6 轮精修适配：审批卡片定位 .approval-card（原通用 .solo-card）；上弹三 TAB/团队动作/发送框底栏控件类保持不变
 // 运行：npx electron test/m5Probe.js（退出码 0=全部通过；产出 docs/screenshots/m5-*.png 六张）
 const { app, BrowserWindow, ipcMain } = require('electron');
 const { fork } = require('node:child_process');
@@ -207,7 +208,7 @@ const probeScript = `(async () => {
   // —— 8. 审批卡片：REST 造 request → 消息流卡片 → UI 批准/拒绝 ——
   await api('/api/approvals/auto', { enabled: false }); // 归一：先走人工审批链路
   const approval = (await api('/api/approvals', { kind: 'fileWrite', payload: { path: 'm5ui/target.js' } })).data;
-  const card = await until(() => qa('.message-list .solo-card').find((c) => c.dataset.itemId === approval.id), 6000);
+  const card = await until(() => qa('.message-list .approval-card').find((c) => c.dataset.itemId === approval.id), 6000);
   check('审批卡片进消息活动流', !!card, approval.id);
   if (card) {
     const cardBtns = () => Array.from(card.querySelectorAll('.approval-actions .solo-btn'));
@@ -219,7 +220,7 @@ const probeScript = `(async () => {
     await shoot('m5-approval-card'); // 待决态：按钮可见
     approveBtn.click();
     const decided = await until(() => {
-      const c = qa('.message-list .solo-card').find((x) => x.dataset.itemId === approval.id);
+      const c = qa('.message-list .approval-card').find((x) => x.dataset.itemId === approval.id);
       const badge = c && Array.from(c.querySelectorAll('.solo-badge')).find((x) => x.textContent === '已批准');
       return badge ? { c, badge } : null;
     }, 6000);
@@ -234,12 +235,12 @@ const probeScript = `(async () => {
     check('批准徽标为绿色 ok 类', false, '跳过');
   }
   const approval2 = (await api('/api/approvals', { kind: 'link', payload: { url: 'http://example.com' } })).data;
-  const card2 = await until(() => qa('.message-list .solo-card').find((c) => c.dataset.itemId === approval2.id), 6000);
+  const card2 = await until(() => qa('.message-list .approval-card').find((c) => c.dataset.itemId === approval2.id), 6000);
   if (card2) {
     const deny = Array.from(card2.querySelectorAll('.approval-actions .solo-btn')).find((b) => b.textContent.includes('拒绝'));
     deny.click();
     const denied = await until(() => {
-      const c = qa('.message-list .solo-card').find((x) => x.dataset.itemId === approval2.id);
+      const c = qa('.message-list .approval-card').find((x) => x.dataset.itemId === approval2.id);
       return c && Array.from(c.querySelectorAll('.solo-badge')).some((x) => x.textContent === '已拒绝');
     }, 6000);
     check('拒绝后结果徽标 已拒绝（红）', !!denied);

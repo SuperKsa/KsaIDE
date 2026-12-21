@@ -267,22 +267,40 @@
     });
   };
 
+  // 会议/子会议实体合并：payload 或详情回读都走这里（有则合并、无则追加）
+  const mergeSubmeeting = (detail) => {
+    if (!detail || !detail.id || !detail.discussionId) return;
+    const state = store.get();
+    const list = state.submeetings[detail.discussionId] || [];
+    const exists = list.some((item) => item.id === detail.id);
+    const nextList = exists
+      ? list.map((item) => (item.id === detail.id ? { ...item, ...detail } : item))
+      : [...list, detail];
+    store.set({ submeetings: { ...state.submeetings, [detail.discussionId]: nextList } });
+  };
+
   const syncSubmeetings = (discussionId) => {
     if (!discussionId || !store.get().coreLan) return;
     getJson(`/api/discussions/${discussionId}/submeetings`).then((items) => {
-      store.set({ submeetings: { ...store.get().submeetings, [discussionId]: items } });
+      const state = store.get();
+      const prev = state.submeetings[discussionId] || [];
+      // 列表不含 transcript：回读时保留旧实体里的 transcript（会议卡片实时过程不被冲掉）
+      const merged = items.map((item) => {
+        const old = prev.find((entry) => entry.id === item.id);
+        return old && old.transcript ? { ...old, ...item, transcript: old.transcript } : item;
+      });
+      store.set({ submeetings: { ...state.submeetings, [discussionId]: merged } });
+      // 会议卡片 / 详情态需要全量 transcript；普通子会议首见（列表无 transcript）也回读一次补尾条
+      merged
+        .filter((item) => item.kind === 'meeting' || item.id === state.activeSubmeetingId || !item.transcript)
+        .forEach((item) => syncSubmeeting(item.id));
     });
   };
 
-  // 子会议详情：带回 transcript 的完整实体，覆盖列表条目
+  // 子会议详情：带回 transcript 的完整实体，合并进列表条目
   const syncSubmeeting = (submeetingId) => {
     if (!submeetingId || !store.get().coreLan) return;
-    getJson(`/api/submeetings/${submeetingId}`).then((detail) => {
-      const state = store.get();
-      store.set({
-        submeetings: { ...state.submeetings, [detail.discussionId]: (state.submeetings[detail.discussionId] || []).map((item) => (item.id === detail.id ? detail : item)) },
-      });
-    });
+    getJson(`/api/submeetings/${submeetingId}`).then((detail) => mergeSubmeeting(detail));
   };
 
   // 讨论列表回读：activeDiscussionId 保持有效（新建优先，否则第一条 = 默认讨论）
@@ -376,8 +394,14 @@
       } else if (payload.event === 'messageSent' || payload.event === 'messageWithdrawn') {
         syncMessages(payload.data.discussionId);
       } else if (payload.event === 'submeetingConvened' || payload.event === 'submeetingConcluded') {
+        mergeSubmeeting(payload.data);
         syncSubmeetings(payload.data.discussionId);
         if (payload.data.id === store.get().activeSubmeetingId) syncSubmeeting(payload.data.id);
+      } else if (payload.event === 'submeetingUpdated') {
+        // 会议实时过程：payload 即完整实体（含 transcript），先合并再回读列表与详情兜底
+        mergeSubmeeting(payload.data);
+        syncSubmeetings(payload.data.discussionId);
+        syncSubmeeting(payload.data.id);
       }
     },
 
@@ -457,14 +481,27 @@
     },
     // 插话：输入即 speak（Enter/按钮都走这里），回传即刷新详情与列表
     speakSubmeeting(content) {
+      return actions.speakMeeting(store.get().activeSubmeetingId, content);
+    },
+    // —— 会议卡片（§4.2）：暂停 / 恢复 / 插话（按子会议 id 定向）——
+    pauseMeeting(submeetingId) {
+      if (!submeetingId) return;
+      postJson(`/api/submeetings/${submeetingId}/pause`, {}).then((detail) => {
+        if (detail && detail.id) mergeSubmeeting(detail);
+      });
+    },
+    resumeMeeting(submeetingId) {
+      if (!submeetingId) return;
+      postJson(`/api/submeetings/${submeetingId}/resume`, {}).then((detail) => {
+        if (detail && detail.id) mergeSubmeeting(detail);
+      });
+    },
+    speakMeeting(submeetingId, content) {
       const trimmed = (content || '').trim();
-      if (!trimmed) return;
-      const submeetingId = store.get().activeSubmeetingId;
-      postJson(`/api/submeetings/${submeetingId}/speak`, { content: trimmed }).then((detail) => {
-        if (detail && detail.id) {
-          const state = store.get();
-          store.set({ submeetings: { ...state.submeetings, [detail.discussionId]: (state.submeetings[detail.discussionId] || []).map((item) => (item.id === detail.id ? detail : item)) } });
-        }
+      if (!trimmed || !submeetingId) return;
+      return postJson(`/api/submeetings/${submeetingId}/speak`, { content: trimmed }).then((detail) => {
+        if (detail && detail.id) mergeSubmeeting(detail);
+        syncSubmeeting(submeetingId);
       });
     },
     concludeSubmeeting(conclusion) {

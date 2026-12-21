@@ -1,5 +1,6 @@
 // M3 验收探针：fork 真实 core → 以真实 preload 起渲染层 → 接通 coreReady →
 // 白盒断言（文件树 / Monaco / git 面板 / 终端 SSE 回显 / 监控数值 / 渲染层 console 错误）→ 截图取证
+// 第 6 轮精修适配：git 面板迁入右侧栏 .sidebar-tab[data-sidebar-tab="scm"] → .source-control-view（文件 TAB 栏不再有 git 按钮）
 // 运行：npx electron test/m3Probe.js（退出码 0=全部通过；产出 docs/screenshots/m3-*.png）
 const { app, BrowserWindow, ipcMain } = require('electron');
 const { fork } = require('node:child_process');
@@ -150,11 +151,15 @@ const probeScript = `(async () => {
     check('右键删除文件', false, '新建文件失败，跳过');
   }
 
-  // 3) git 面板：点标题栏 git 按钮 → 分支 + status 列表
-  const gitBtn = qa('.file-tabbar .solo-icon-btn')[0];
-  gitBtn.click();
-  const gitOpen = await until(() => q('.git-panel--open'));
-  check('git 面板打开', gitOpen);
+  // 3) git 面板（精修后迁入右侧栏「源代码管理」TAB）：点侧栏 TAB → 分支 + status 列表
+  const scmTab = q('.sidebar-tab[data-sidebar-tab="scm"]');
+  const explorerTab = q('.sidebar-tab[data-sidebar-tab="explorer"]');
+  scmTab.click();
+  const gitOpen = await until(() => {
+    const view = q('.source-control-view');
+    return view && getComputedStyle(view).display !== 'none' && getComputedStyle(q('.explorer-view')).display === 'none';
+  });
+  check('git 面板打开（侧栏源代码管理 TAB）', gitOpen);
   const branchText = await until(() => {
     const el = q('.git-branch');
     return el && el.textContent.includes('分支') ? el.textContent : null;
@@ -162,7 +167,7 @@ const probeScript = `(async () => {
   check('git 分支显示', branchText, branchText || '超时');
   const gitStatusText = q('.git-status') ? q('.git-status').textContent : '';
   check('git status 列表渲染', gitStatusText.length > 0, gitStatusText.slice(0, 60));
-  // 点第一个变更文件 → diff 区渲染
+  // 点第一个变更文件 → diff 区渲染（源码管理保留旧 .git-diff；旧 .git-panel--open 类已并入 .source-control-view）
   const firstStatusRow = q('.git-status-row');
   if (firstStatusRow) firstStatusRow.click();
   const diffShown = await until(() => {
@@ -220,16 +225,19 @@ const probeScript = `(async () => {
   }, 6000);
   check('标题栏系统监控数值', monitorText, monitorText || '超时');
 
-  // 7) 截图取证：编辑器默认态（文件树+Monaco）/ git 面板打开 / 终端回显
-  gitBtn.click(); // 步骤3 打开过面板，先收起拍默认态
+  // 7) 截图取证：编辑器默认态（文件树+Monaco）/ 源代码管理 TAB / 终端回显
+  explorerTab.click(); // 步骤3 切到源代码管理，先切回资源管理器拍默认态
+  await until(() => getComputedStyle(q('.explorer-view')).display !== 'none', 3000);
   await sleep(250);
   await shoot('m3-editor');
-  gitBtn.click(); // 重新打开拍 git 面板
+  scmTab.click(); // 切到源代码管理 TAB 拍 git 面板
+  await until(() => getComputedStyle(q('.source-control-view')).display !== 'none', 3000);
   await sleep(300);
-  if (q('.git-status-row')) q('.git-status-row').click(); // 面板重开后 diff 已清空，点回第一条
+  if (q('.git-status-row')) q('.git-status-row').click(); // 切回后 diff 已清空，点回第一条
   await sleep(300);
   await shoot('m3-git');
-  gitBtn.click(); // 收起，让终端区完整露出
+  explorerTab.click(); // 切回资源管理器，让终端区完整露出（侧栏仍可切回 SCM）
+  await until(() => getComputedStyle(q('.explorer-view')).display !== 'none', 3000);
   await sleep(250);
   await shoot('m3-terminal');
 
