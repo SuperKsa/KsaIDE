@@ -118,12 +118,11 @@ const loadTraeSession = () => {
   else finish({ skipped: true, records: 0, turns: 0, files: [] });
 };
 
+// 首启不预置任何演示业务数据：无项目时项目域为空，界面走空态引导；有项目时只保证默认讨论
 discussionHub.ensureProjectDiscussion(projectService.activeId(), () => {
-  orchestrator.seedDemo(() => {
-    startLanServer(eventBus, orchestrator, {
-      fileService, outlineService, gitService, terminalHost, systemMonitor, discussionHub,
-      agentRuntime, approvalHub, artifactStore, traeSessionService, modelService, projectService,
-    });
-    setTimeout(loadTraeSession, 150);
+  startLanServer(eventBus, orchestrator, {
+    fileService, outlineService, gitService, terminalHost, systemMonitor, discussionHub,
+    agentRuntime, approvalHub, artifactStore, traeSessionService, modelService, projectService,
   });
+  setTimeout(loadTraeSession, 150);
 });
