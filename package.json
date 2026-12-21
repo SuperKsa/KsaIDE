@@ -7,7 +7,8 @@
     "start": "electron .",
     "makeIcon": "node build/make-icon.mjs",
     "dist:dir": "electron-builder --win dir",
-    "dist:nsis": "electron-builder --win nsis"
+    "dist:nsis": "electron-builder --win nsis",
+    "dist:apk": "bash mobile/android/build.sh"
   },
   "devDependencies": {
     "electron": "33.2.0",

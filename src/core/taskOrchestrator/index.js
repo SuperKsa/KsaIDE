@@ -181,6 +181,14 @@ function createTaskOrchestrator({ store, eventBus }) {
   }
 
   function listTasks(cb) { return cb(all('tasks').map(taskView)); }
+  // 子任务列表：taskId 为空返回全部（手机端首屏聚合用），否则只返回该任务下所有会话的子任务
+  function listSubtasks(taskId, cb) {
+    const sessionIds = taskId
+      ? all('sessions').filter((session) => session.taskId === taskId).map((session) => session.id)
+      : null;
+    const rows = all('subtasks').filter((sub) => (sessionIds ? sessionIds.includes(sub.sessionId) : true));
+    return cb(rows.sort((a, b) => a.order - b.order));
+  }
   function getTask(id, cb) { return cb(taskView(mustFind('tasks', id, 'task'))); }
   function listSessions(cb) { return cb(all('sessions')); }
   function listAgents(cb) { return cb(all('agents')); }
@@ -205,7 +213,7 @@ function createTaskOrchestrator({ store, eventBus }) {
   return {
     createTask, createSession, startSession, pauseSession, resumeSession, stopSession, failSession,
     createSubtask, advanceSubtask, createAgent, markTaskRunning, markTaskStopped, seedDemo,
-    listTasks, getTask, listSessions, listAgents,
+    listTasks, getTask, listSessions, listAgents, listSubtasks,
   };
 }
 

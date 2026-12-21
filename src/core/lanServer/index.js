@@ -27,12 +27,13 @@ function findLanIp() {
   return candidates.length ? candidates[0].ip : '127.0.0.1';
 }
 
-function startLanServer(eventBus, orchestrator, services) {
+function startLanServer(eventBus, orchestrator, services, options = {}) {
   // 多实例并行开发时端口可能被占：7788 → 7890 → 7910 顺延；SOLO_LAN_PORT 可指定单端口（探针隔离用）
   const candidatePorts = process.env.SOLO_LAN_PORT ? [Number(process.env.SOLO_LAN_PORT)] : [7788, 7890, 7910];
   const lanIp = findLanIp();
   let currentLan = '';
   let currentLocal = '';
+  let currentPort = 0;
   // 渲染层以 file:// 起页，跨源读取接口需放行
   const corsHeaders = {
     'Access-Control-Allow-Origin': '*',
@@ -43,6 +44,9 @@ function startLanServer(eventBus, orchestrator, services) {
     eventBus, orchestrator, services, corsHeaders,
     getLan: () => currentLan,
     getLocal: () => currentLocal,
+    getHttpPort: () => currentPort,
+    describeDevice: options.describeDevice,
+    discoveryPort: options.discoveryPort,
   });
 
   // 表驱动分发：命中路径但方法不符 → 405，全未命中 → 404；response 交给需要裸写响应的路由（SSE）
@@ -93,6 +97,13 @@ function startLanServer(eventBus, orchestrator, services) {
       return;
     }
     const [path, search = ''] = request.url.split('?');
+    // 手机端静态资源（/m）：绕开路由表直接按文件读取，未挂载则 404
+    if (path === '/m' || path.startsWith('/m/')) {
+      respond(response, options.mobileHost
+        ? options.mobileHost.serve(path)
+        : { code: 404, data: { error: '移动端资源未挂载' } });
+      return;
+    }
     readBody(request, (raw) => {
       let body = null;
       if (raw) {
@@ -131,11 +142,12 @@ function startLanServer(eventBus, orchestrator, services) {
       throw error;
     });
     server.listen(port, '0.0.0.0', () => {
+      currentPort = port;
       currentLan = `http://${lanIp}:${port}`;
       // 本机回环地址：Electron renderer 自身请求走 127.0.0.1，避免系统代理/虚拟网卡（Clash TUN 等）劫持
       currentLocal = `http://127.0.0.1:${port}`;
       // 经事件总线广播，core 入口订阅后向 main 上报 coreReady
-      eventBus.publish('lanListening', { lan: currentLan, local: currentLocal });
+      eventBus.publish('lanListening', { lan: currentLan, local: currentLocal, port });
       console.log(`[core] lanServer 监听 http://0.0.0.0:${port} → ${currentLan}（本机 ${currentLocal}）`);
     });
   }

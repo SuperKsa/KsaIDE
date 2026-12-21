@@ -3,3 +3,9 @@ dist/
 data/
 *.log
 .DS_Store
+
+# 移动端 Android 构建产物（assets/www 由 src/mobile 构建期拷入）
+mobile/android/assets/
+mobile/android/build/
+mobile/android/*.apk
+mobile/android/debug.keystore

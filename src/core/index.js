@@ -1,5 +1,6 @@
 // core-host 进程入口：装配事件总线、JSON 存储、项目域、任务编排、域服务与 lanServer
 const fs = require('node:fs');
+const os = require('node:os');
 const { createEventBus } = require('./eventBus');
 const { createJsonStore } = require('./jsonStore');
 const { createProjectService } = require('./services/projectService');
@@ -16,6 +17,8 @@ const { createOutlineService } = require('./services/outlineService');
 const { createGitService } = require('./services/gitService');
 const { createTerminalHost } = require('./services/terminalHost');
 const { createSystemMonitor } = require('./services/systemMonitor');
+const { createLanBeacon } = require('./services/lanBeacon');
+const { createMobileHost } = require('./mobileHost');
 const { startLanServer } = require('./lanServer');
 
 const eventBus = createEventBus();
@@ -43,6 +46,29 @@ const traeSessionService = createTraeSessionService({ discussionHub, traeDatabas
 
 let lanAddress = '';
 let localAddress = '';
+let lanHost = '';
+let lanHttpPort = 0;
+
+// 桌面设备身份：手机端发现报文与 /api/device 同源，供多桌面切换识别
+const hostName = os.hostname();
+const describeDevice = () => {
+  const projects = projectService.list().projects;
+  return {
+    id: `desk-${hostName.toLowerCase()}`,
+    name: hostName,
+    os: process.platform,
+    version: require('../../package.json').version,
+    // 原生壳不解析嵌套数组：直接给项目数，网页端仍可用 projects 明细
+    projectCount: projects.length,
+    projects: projects.map((item) => ({ id: item.id, name: item.name, root: item.root, kind: item.kind })),
+  };
+};
+const mobileHost = createMobileHost();
+const lanBeacon = createLanBeacon({
+  describe: describeDevice,
+  getLanHost: () => lanHost,
+  getHttpPort: () => lanHttpPort,
+});
 // 只有 fork 出来的 core 才有 IPC 通道；单独 node 起 core（白盒验收）时无 main 可转，直接跳过
 const sendToMain = (payload) => { if (process.send) process.send(payload); };
 
@@ -82,6 +108,8 @@ projectService.onActivate((project) => {
 eventBus.subscribe('lanListening', (info) => {
   lanAddress = info.lan;
   localAddress = info.local;
+  lanHost = info.lan.replace(/^http:\/\//, '').split(':')[0];
+  lanHttpPort = info.port;
   sendToMain({ channel: 'coreReady', payload: { lan: lanAddress, local: localAddress, pid: process.pid } });
   console.log(`[core] coreReady lan=${lanAddress} local=${localAddress} pid=${process.pid}`);
 });
@@ -123,7 +151,9 @@ discussionHub.ensureProjectDiscussion(projectService.activeId(), () => {
     startLanServer(eventBus, orchestrator, {
       fileService, outlineService, gitService, terminalHost, systemMonitor, discussionHub,
       agentRuntime, approvalHub, artifactStore, traeSessionService, modelService, projectService,
-    });
+    }, { mobileHost, describeDevice, discoveryPort: lanBeacon.port });
+    // 等 lanServer 监听回调写下网卡 IP/端口后再起发现服务，首包公告即带真实地址
+    setTimeout(() => lanBeacon.start(), 300);
     setTimeout(loadTraeSession, 150);
   });
 });

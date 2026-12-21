@@ -1,6 +1,8 @@
 // 路由表（服务层，不计内核骨架）：把 lanServer 的 REST 路径集中成表驱动结构
 // 支持同步/异步（Promise）处理结果：远程项目文件、git、SSH 探测都会返回 Promise，由分发层统一等待
-function createRoutes({ eventBus, orchestrator, services, corsHeaders, getLan, getLocal }) {
+function createRoutes({
+  eventBus, orchestrator, services, corsHeaders, getLan, getLocal, describeDevice, getHttpPort, discoveryPort,
+}) {
   const {
     fileService, outlineService, gitService, terminalHost, systemMonitor, discussionHub,
     agentRuntime, approvalHub, artifactStore, traeSessionService, modelService, projectService,
@@ -45,11 +47,53 @@ function createRoutes({ eventBus, orchestrator, services, corsHeaders, getLan, g
     response.on('close', unsubscribe); // 客户端断开即止
   };
 
+  // 全局事件流（手机端实时刷新）：事件总线全量订阅 → SSE，15s 注释帧保活，断开即退订
+  const attachEventStream = ({ response }) => {
+    response.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive',
+      ...corsHeaders,
+    });
+    const send = (entry) => response.write(`data: ${JSON.stringify(entry)}\n\n`);
+    const unsubscribe = eventBus.subscribeAll(send);
+    const heartbeat = setInterval(() => response.write(': alive\n\n'), 15000);
+    response.on('close', () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+    });
+  };
+
+  // 设备身份：手机端发现列表与「当前桌面」信息同源（发现报文与 HTTP 用同一份描述）
+  const deviceView = () => ({
+    ...(describeDevice ? describeDevice() : {}),
+    lan: getLan(),
+    local: getLocal ? getLocal() : '',
+    port: getHttpPort ? getHttpPort() : 0,
+    discoveryPort: discoveryPort || 0,
+  });
+
   return [
     { method: 'GET', path: '/api/ping', handle: () => ({ code: 200, data: { ok: true, lan: getLan(), local: getLocal ? getLocal() : '' } }) },
+    { method: 'GET', path: '/api/device', handle: () => ({ code: 200, data: deviceView() }) },
+    { method: 'GET', path: '/api/events/stream', handle: (ctx) => ({ stream: () => attachEventStream(ctx) }) },
+    // 手机首屏聚合：一次往返拿到设备/项目/任务/会话/讨论/模型，避免弱网多次请求
+    get('/api/mobile/overview', (ctx) => ({
+      device: deviceView(),
+      projects: projectService.list(),
+      tasks: orchestrator.listTasks(echo),
+      sessions: orchestrator.listSessions(echo),
+      subtasks: orchestrator.listSubtasks(null, echo),
+      discussions: discussionHub.listDiscussions(echo, ctx.query.get('projectId') || null),
+      models: modelService.list(echo),
+      agents: orchestrator.listAgents(echo),
+      events: eventBus.recent(30, echo),
+    })),
+
     get('/api/tasks', () => orchestrator.listTasks(echo)),
-    post('/api/tasks', ['title'], (body) => orchestrator.createTask({ title: body.title }, (created) => created.task)),
+    post('/api/tasks', ['title'], (body) => orchestrator.createTask({ title: body.title, goal: body.goal }, (created) => created.task)),
     { method: 'GET', path: '/api/tasks/:id', handle: ({ params }) => ({ code: 200, data: orchestrator.getTask(params.id, echo) }) },
+    get('/api/tasks/:id/subtasks', (ctx) => orchestrator.listSubtasks(ctx.params.id, echo)),
     get('/api/sessions', () => orchestrator.listSessions(echo)),
     post('/api/sessions', ['taskId', 'goal'], (body) => orchestrator.createSession({ taskId: body.taskId, goal: body.goal }, echo)),
     post('/api/sessions/:id/start', [], (body, params) => orchestrator.startSession(params.id, echo)),

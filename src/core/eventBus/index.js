@@ -8,11 +8,22 @@ function createEventBus() {
     subscribe(eventName, handler) {
       (handlersByEvent[eventName] = handlersByEvent[eventName] || []).push(handler);
     },
+    // 全量订阅（'*'）：手机端 SSE 实时流按事件名分派，返回退订函数
+    subscribeAll(handler) {
+      (handlersByEvent['*'] = handlersByEvent['*'] || []).push(handler);
+      return () => {
+        handlersByEvent['*'] = handlersByEvent['*'].filter((item) => item !== handler);
+      };
+    },
     publish(eventName, payload) {
-      ring.push({ event: eventName, data: payload, ts: Date.now() });
+      const entry = { event: eventName, data: payload, ts: Date.now() };
+      ring.push(entry);
       if (ring.length > capacity) ring.shift();
       for (const handler of handlersByEvent[eventName] || []) {
         handler(payload);
+      }
+      for (const handler of handlersByEvent['*'] || []) {
+        handler(entry);
       }
     },
     // 取最近 limit 条事件（调试白盒口）
