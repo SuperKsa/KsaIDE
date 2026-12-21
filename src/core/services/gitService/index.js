@@ -13,6 +13,7 @@ function createGitService({ root }) {
         encoding: 'utf8',
         maxBuffer: 16 * 1024 * 1024,
         windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'], // git 的 CRLF 等告警留在管道里，不污染 core 日志
       });
     } catch (error) {
       const wrapped = new Error((error.stderr || error.message || '').trim() || 'git 执行失败');

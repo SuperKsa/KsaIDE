@@ -5,6 +5,8 @@
   <title>Solo Studio</title>
   <link rel="stylesheet" href="styles/theme.css" />
   <link rel="stylesheet" href="styles/layout.css" />
+  <link rel="stylesheet" href="styles/right.css" />
+  <link rel="stylesheet" href="../../node_modules/xterm/css/xterm.css" />
 </head>
 <body>
   <div id="app"></div>
@@ -25,12 +27,22 @@
   <!-- 状态仓（回调订阅） -->
   <script src="stores/store.js"></script>
   <script src="stores/appStore.js"></script>
+  <script src="stores/rightStore.js"></script>
+
+  <!-- M3 依赖（全部本地自托管；xterm 必须先于 monaco 的 vs/loader.js——loader 会占位 AMD define，
+       xterm 的 UMD 分支见 define 即改走 AMD，window.Terminal 就挂不上） -->
+  <script src="../../node_modules/xterm/lib/xterm.js"></script>
+  <script src="../../node_modules/xterm-addon-fit/lib/xterm-addon-fit.js"></script>
+  <script src="../../node_modules/monaco-editor/min/vs/loader.js"></script>
 
   <!-- 布局视图 -->
   <script src="views/titleBar.js"></script>
   <script src="views/taskStatusRow.js"></script>
   <script src="views/sendBox.js"></script>
   <script src="views/leftPane.js"></script>
+  <script src="views/gitPanel.js"></script>
+  <script src="views/editorView.js"></script>
+  <script src="views/terminalView.js"></script>
   <script src="views/rightPane.js"></script>
   <script src="views/app.js"></script>
 </body>

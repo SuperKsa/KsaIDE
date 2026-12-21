@@ -103,6 +103,7 @@ function startLanServer(eventBus, orchestrator, services) {
     get('/api/terminals', () => terminalHost.list(echo)),
     post('/api/terminals', [], (body) => terminalHost.create(body && body.cwd, echo)),
     post('/api/terminals/:id/input', ['data'], (body, params) => terminalHost.input(params.id, body.data, echo)),
+    post('/api/terminals/:id/resize', ['cols', 'rows'], (body, params) => terminalHost.resize(params.id, body.cols, body.rows, echo)),
     post('/api/terminals/:id/close', [], (body, params) => terminalHost.close(params.id, echo)),
     {
       method: 'GET',

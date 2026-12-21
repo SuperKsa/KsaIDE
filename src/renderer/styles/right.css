@@ -1,0 +1,129 @@
+/* 右列 M3 样式：Monaco 编辑区 / git 面板 / xterm 终端 / 右键输入与新建按钮
+   紧凑高密度沿用 theme.css 令牌；编辑区与终端内容为深色（对齐截图右列质感） */
+
+/* —— Monaco 编辑区 —— */
+.editor-host {
+  flex: 1;
+  min-width: 0;
+  background: #1e1e1e;
+}
+.editor-host .monaco-editor,
+.editor-host .monaco-editor-background,
+.editor-host .overflow-guard {
+  background: #1e1e1e;
+}
+
+/* —— git 面板（文件 TAB 标题栏下方弹出） —— */
+.git-panel {
+  display: none;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 46%;
+  background: var(--color-panel);
+  border-bottom: 1px solid var(--color-border-strong);
+}
+.git-panel--open { display: flex; }
+.git-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  padding: 0 6px;
+  font-size: 11px;
+  background: var(--color-header);
+  border-bottom: 1px solid var(--color-border);
+}
+.git-branch { font-weight: 600; color: var(--color-text-soft); }
+.git-tip { flex: 1; min-width: 0; color: var(--color-danger); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.git-head .solo-btn { height: 18px; padding: 0 8px; font-size: 11px; }
+.git-status {
+  flex: none;
+  max-height: 116px;
+  overflow-y: auto;
+  border-bottom: 1px solid var(--color-border);
+}
+.git-status-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  padding: 0 8px;
+  font-size: 12px;
+  cursor: default;
+}
+.git-status-row:hover { background: var(--color-hover); }
+.git-code {
+  flex: none;
+  width: 16px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-ok);
+}
+.git-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.git-empty { padding: 6px 8px; font-size: 11px; color: var(--color-text-dim); }
+.git-diff {
+  flex: 1;
+  min-height: 48px;
+  margin: 0;
+  padding: 4px 8px;
+  overflow: auto;
+  font: 11px/1.5 Consolas, "Courier New", monospace;
+  color: #d4d4d4;
+  background: #1e1e1e;
+  user-select: text;
+  white-space: pre;
+}
+.git-commit {
+  flex: none;
+  display: flex;
+  gap: 6px;
+  padding: 4px 6px;
+  background: var(--color-header);
+  border-top: 1px solid var(--color-border);
+}
+.git-commit-input {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  padding: 0 6px;
+  font-size: 12px;
+  background: #fff;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  outline: none;
+}
+.git-commit-input:focus { border-color: var(--color-accent-border); }
+
+/* —— 终端内容（xterm 撑满，承接 layout.css 的 .terminal-content 深色底） —— */
+.terminal-content { display: flex; }
+.terminal-xterm {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: 2px 4px;
+}
+
+/* —— 终端 TAB 列尾的新建按钮 —— */
+.vtab-add {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  color: var(--color-text-dim);
+  border-bottom: 1px solid var(--color-border);
+}
+.vtab-add:hover { background: var(--color-hover); color: var(--color-accent); }
+
+/* —— 右键菜单的输入弹窗 —— */
+.menu-prompt-input {
+  width: 100%;
+  height: 24px;
+  padding: 0 6px;
+  font-size: 12px;
+  background: #fff;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  outline: none;
+}
+.menu-prompt-input:focus { border-color: var(--color-accent-border); }
