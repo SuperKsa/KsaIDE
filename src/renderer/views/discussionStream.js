@@ -2,11 +2,18 @@
 // - agent/director 消息带角色徽标（总监 / agent 名），会话活动条目 badge=core
 // - 用户消息右键菜单：撤回 / 编辑重发；撤回后占位"该消息已撤回"并可重编辑
 // - 子会议卡片（标题+结论+状态徽标）内嵌过程尾条，点击进入左列详情态
+// - M5：审批请求合流进活动流——kind+摘要+【批准】【拒绝】，已决显示结果徽标（批准绿/拒绝红）
 (function () {
   const ui = window.soloUi;
   const views = window.soloViews;
 
   const statusBadges = { open: { text: '进行中', kind: 'info' }, ended: { text: '已结束', kind: 'ok' } };
+  // 审批状态徽标：待审批 warn、批准绿（ok）、拒绝红（danger）
+  const approvalBadges = {
+    pending: { text: '待审批', kind: 'warn' },
+    approved: { text: '已批准', kind: 'ok' },
+    denied: { text: '已拒绝', kind: 'danger' },
+  };
   const timeText = (ts) => new Date(ts).toTimeString().slice(0, 5);
 
   // 消息头信息：标题 + 角色徽标；会话活动条目按 core 约定拆成 动作行 + 正文
@@ -128,15 +135,61 @@
       return bodyEl;
     };
 
+    // 审批卡片正文：kind + payload 摘要 + 待决时【批准】【拒绝】（点击即 POST decide）
+    const buildApprovalBody = (approval) => {
+      const bodyEl = ui.el('div', 'msg-body msg-body--approval');
+      const summary = Object.entries(approval.payload || {})
+        .map(([key, value]) => `${key}=${value}`)
+        .join(' · ');
+      bodyEl.appendChild(ui.el('div', 'approval-summary', `${approval.kind}：${summary || '—'}`));
+      if (approval.status === 'pending') {
+        const bar = ui.el('div', 'approval-actions');
+        const approveBtn = ui.createButton({
+          label: '批准',
+          kind: 'primary',
+          onClick: (event) => {
+            event.stopPropagation(); // 只裁决，不触发卡片选中
+            actions.decideApproval(approval.id, true);
+          },
+        });
+        const denyBtn = ui.createButton({
+          label: '拒绝',
+          kind: 'danger',
+          onClick: (event) => {
+            event.stopPropagation();
+            actions.decideApproval(approval.id, false);
+          },
+        });
+        bar.append(approveBtn.el, denyBtn.el);
+        bodyEl.appendChild(bar);
+      }
+      return bodyEl;
+    };
+
     store.subscribe((state) => {
       const messages = selectors.currentMessages(state);
       const submeetings = selectors.currentSubmeetings(state);
       const stream = [
         ...messages.map((message) => ({ ts: message.ts, payloadKind: 'message', payload: message })),
         ...submeetings.map((submeeting) => ({ ts: submeeting.createdAt, payloadKind: 'submeeting', payload: submeeting })),
-      ].sort((a, b) => a.ts - b.ts); // 消息与子会议卡片按时间合流
+        ...state.approvals.map((approval) => ({ ts: approval.ts, payloadKind: 'approval', payload: approval })),
+      ].sort((a, b) => a.ts - b.ts); // 消息 / 子会议 / 审批卡片按时间合流
 
       currentItems = stream.map((entry) => {
+        if (entry.payloadKind === 'approval') {
+          const approval = entry.payload;
+          return {
+            payloadKind: 'approval',
+            payload: approval,
+            id: approval.id,
+            title: `审批 · ${approval.kind}`,
+            badge: approvalBadges[approval.status],
+            metaText: timeText(approval.ts),
+            collapsed: state.collapsedMessageIds.includes(approval.id),
+            selected: state.selectedMessageId === approval.id,
+            body: () => buildApprovalBody(approval),
+          };
+        }
         if (entry.payloadKind === 'submeeting') {
           const submeeting = entry.payload;
           return {

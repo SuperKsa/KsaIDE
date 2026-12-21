@@ -1,18 +1,55 @@
 {
   "name": "solo-studio",
   "version": "0.1.0",
-  "description": "Solo Studio 桌面产品脚手架（里程碑 M0）",
+  "description": "Solo Studio 桌面产品（Windows 安装包 + 局域网 API）",
   "main": "src/main/index.js",
   "scripts": {
-    "start": "electron ."
+    "start": "electron .",
+    "makeIcon": "node build/make-icon.mjs",
+    "dist:dir": "electron-builder --win dir",
+    "dist:nsis": "electron-builder --win nsis"
   },
   "devDependencies": {
-    "electron": "33.2.0"
+    "electron": "33.2.0",
+    "electron-builder": "^26.18.0"
   },
   "dependencies": {
     "@lydell/node-pty": "^1.2.0-beta.19",
     "monaco-editor": "^0.58.0",
     "xterm": "^5.3.0",
     "xterm-addon-fit": "^0.8.0"
+  },
+  "build": {
+    "appId": "com.solo.studio",
+    "productName": "SoloStudio",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "asar": false,
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "SoloStudio",
+      "uninstallDisplayName": "SoloStudio",
+      "language": "2052"
+    }
   }
 }

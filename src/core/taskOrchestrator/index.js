@@ -15,9 +15,12 @@ function createTaskOrchestrator({ store, eventBus }) {
   // 子任务只有推进完成一条边；任务由会话启动 / 全部子任务完成驱动，新增子任务时重开
   const subtaskMoves = { advance: { pending: 'completed', running: 'completed', retrying: 'completed' } };
   const taskMoves = {
-    start: { pending: 'running' },
+    // stopped 重开：M5 拍板级联出 stopped 后，会话再启 / 团队重跑要能回到 running
+    start: { pending: 'running', stopped: 'running' },
     complete: { pending: 'completed', running: 'completed' },
     reopen: { completed: 'running' },
+    // M5 拍板：agentRuntime 全部执行单元因 stop 终止 → 任务级联 stopped（不留 running 假态）
+    stop: { pending: 'stopped', running: 'stopped' },
   };
 
   const echo = (value) => value;
@@ -97,6 +100,9 @@ function createTaskOrchestrator({ store, eventBus }) {
         eventBus.publish('taskUpdated', taskView(updated));
       }
     }
+    // M5 拍板：stop 是 agentRuntime 执行单元终止的唯一入口（其订阅 sessionStateChanged → stopAll），
+    // 会话发布后全部单元已进终态，任务随即级联 stopped，taskUpdated 事件照发
+    if (action === 'stop') markTaskStopped(stored.taskId, echo);
     return cb(stored);
   }
 
@@ -145,8 +151,24 @@ function createTaskOrchestrator({ store, eventBus }) {
   // 主会话可能已在跑（startSession 无边可走），改由任务迁移表选边：pending→running，completed→running 重开
   function markTaskRunning(taskId, cb) {
     const task = mustFind('tasks', taskId, 'task');
-    const next = taskMoves.start[task.status] || taskMoves.reopen[task.status];
+    // M5 拍板：对 completed 任务重复 runTeam → 409，明确错误文案，不再静默重开
+    if (task.status === 'completed') {
+      const error = new Error(`任务已完成，禁止重复启动团队执行: ${taskId}`);
+      error.status = 409;
+      throw error;
+    }
+    const next = taskMoves.start[task.status];
     if (!next) return cb(task); // 已是 running 等表外状态：无边即不动
+    const updated = store.update('tasks', taskId, { status: next, updatedAt: Date.now() }, echo);
+    eventBus.publish('taskUpdated', taskView(updated));
+    return cb(updated);
+  }
+
+  // M5 拍板：agentRuntime 全部执行单元因 stop 终止 → 任务级联 stopped，taskUpdated 事件照发
+  function markTaskStopped(taskId, cb) {
+    const task = mustFind('tasks', taskId, 'task');
+    const next = taskMoves.stop[task.status];
+    if (!next) return cb(task); // 表外状态（如 completed）无边即不动
     const updated = store.update('tasks', taskId, { status: next, updatedAt: Date.now() }, echo);
     eventBus.publish('taskUpdated', taskView(updated));
     return cb(updated);
@@ -182,7 +204,7 @@ function createTaskOrchestrator({ store, eventBus }) {
 
   return {
     createTask, createSession, startSession, pauseSession, resumeSession, stopSession, failSession,
-    createSubtask, advanceSubtask, createAgent, markTaskRunning, seedDemo,
+    createSubtask, advanceSubtask, createAgent, markTaskRunning, markTaskStopped, seedDemo,
     listTasks, getTask, listSessions, listAgents,
   };
 }

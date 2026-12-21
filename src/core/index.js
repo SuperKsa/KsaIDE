@@ -20,7 +20,7 @@ const discussionHub = createDiscussionHub({ store, eventBus });
 
 // 域服务（M5）：多 Agent 并行运行时 / 审批中心 / 产出物登记（产出物与编排同走一份 store）
 const agentRuntime = createAgentRuntime({ eventBus, orchestrator });
-const approvalHub = createApprovalHub({ eventBus });
+const approvalHub = createApprovalHub({ eventBus, store }); // store 注入：审批与 auto 开关持久化（M5 拍板）
 const artifactStore = createArtifactStore({ store, eventBus });
 
 // 域服务（M3）：全部经内核装配处接入，模块间不互引

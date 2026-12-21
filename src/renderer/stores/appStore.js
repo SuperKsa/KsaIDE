@@ -129,7 +129,7 @@
     tasks: [],
     agents: [],
     sessions: [],
-    taskDetail: null, // GET /api/tasks/:id 结果，产出物/终端计数接线点（M3/M5 补端点字段）
+    taskDetail: null, // GET /api/tasks/:id 结果（上弹计数已改走 artifacts/terminals 真数口，此处留作任务详情接线点）
     activeTaskId: null, // 状态行展示的当前任务
     // —— 讨论室（M4，discussionHub 真值）——
     discussions: [], // 讨论列表（含已关闭，视图只显示 open）
@@ -137,10 +137,17 @@
     submeetings: {}, // discussionId → submeeting[]（详情态另存 transcript）
     activeDiscussionId: null, // 当前讨论（加载后取第一条 = 默认讨论）
     activeSubmeetingId: null, // 子会议详情态（左列内详情，null = 消息流）
-    // —— 发送框底栏三控件（mock 选项，M5 接真实配置）——
-    autoApprove: false,
+    // —— 发送框底栏三控件 ——
+    autoApprove: false, // 真值来自 GET /api/approvals/auto（M5 接真，持久化在 core 侧）
     selectedAgent: 'coder',
-    selectedModel: 'mock-fast',
+    selectedModel: 'mock-fast', // 模型仍为 mock 两档（真模型属后续里程碑）
+    // —— M5-ui：上弹三 TAB / 团队执行 / 审批 的真数据 ——
+    subtasks: {}, // taskId → subtask[]（事件回填，runTeam 的 plan 来源）
+    teamState: null, // GET /api/tasks/:id/agents：当前任务各 agent 执行状态
+    artifacts: [], // 当前任务产出物（GET /api/artifacts?taskId=）
+    terminals: [], // 终端池（GET /api/terminals，上弹终端 TAB 计数）
+    approvals: [], // 审批列表（GET /api/approvals，消息流审批卡片数据源）
+    teamError: '', // runTeam 失败文案（如对 completed 任务重复启动的 409）
   });
 
   const activeProject = (state) => state.projects.find((project) => project.id === state.activeProjectId);
@@ -190,6 +197,47 @@
       const activeTaskId = pickActiveTask(tasks, preferredId || store.get().activeTaskId);
       store.set({ tasks, activeTaskId });
       syncTaskDetail(activeTaskId);
+      syncTeam(activeTaskId); // 当前任务的 agent 执行状态（上弹团队 TAB）
+      syncArtifacts(activeTaskId); // 当前任务产出物（上弹产出物 TAB）
+    });
+  };
+
+  // —— M5-ui 各取数口：上弹三 TAB 与团队执行状态 ——
+  const syncTeam = (taskId) => {
+    if (!taskId || !store.get().coreLan) return;
+    getJson(`/api/tasks/${taskId}/agents`).then((team) => store.set({ teamState: team }));
+  };
+  const syncArtifacts = (taskId) => {
+    if (!taskId || !store.get().coreLan) return;
+    getJson(`/api/artifacts?taskId=${taskId}`).then((list) => store.set({ artifacts: list }));
+  };
+  const syncTerminals = () => {
+    if (!store.get().coreLan) return;
+    getJson('/api/terminals').then((list) => store.set({ terminals: list }));
+  };
+  const syncApprovals = () => {
+    if (!store.get().coreLan) return;
+    getJson('/api/approvals').then((list) => store.set({ approvals: list }));
+  };
+  const syncAgents = () => {
+    if (!store.get().coreLan) return Promise.resolve();
+    // 返回回执：新建 Agent 要等名单入库后再选中，避免选中项被“名单未到”的纠偏逻辑重置
+    return getJson('/api/agents').then((list) => store.set({ agents: list }));
+  };
+
+  // 子任务并入按任务分组的 map（runTeam plan 来源）：按 id 去重，事件携带全量实体
+  const mergeSubtask = (subtask) => {
+    const state = store.get();
+    const list = (state.subtasks[subtask.taskId] || []).filter((item) => item.id !== subtask.id);
+    store.set({ subtasks: { ...state.subtasks, [subtask.taskId]: [...list, subtask] } });
+  };
+
+  // 子任务回填：事件环形缓冲只留 200 条，启动时扫一遍 /api/events 把 renderer 就绪前的
+  // subtaskAdvanced 补齐（core 重启后缓冲清空，靠 live 事件继续累积）
+  const backfillSubtasks = () => {
+    if (!store.get().coreLan) return;
+    getJson('/api/events?limit=200').then((events) => {
+      events.filter((item) => item.event === 'subtaskAdvanced').forEach((item) => mergeSubtask(item.data));
     });
   };
 
@@ -284,12 +332,18 @@
         actions.loadCore();
       }
     },
-    // 启动全量拉取：任务 / 团队 / 会话 / 讨论
+    // 启动全量拉取：任务 / 团队 / 会话 / 讨论 + M5 各取数口（审批/开关/终端/子任务回填）
     loadCore() {
       Promise.all([getJson('/api/tasks'), getJson('/api/agents'), getJson('/api/sessions')]).then(([tasks, agents, sessions]) => {
         actions.applySnapshot({ tasks, agents, sessions });
+        syncTeam(store.get().activeTaskId);
+        syncArtifacts(store.get().activeTaskId);
       });
       syncDiscussions(); // 讨论室首启回读（activeDiscussionId 落到默认讨论）
+      syncApprovals(); // 审批列表（含重启后恢复的 pending / 已决）
+      syncTerminals();
+      backfillSubtasks();
+      getJson('/api/approvals/auto').then((flag) => store.set({ autoApprove: flag.enabled }));
     },
     // REST 快照入库并解析当前任务（探针与 loadCore 共用入口）
     applySnapshot({ tasks, agents, sessions }) {
@@ -302,11 +356,21 @@
       actions.setCoreLan(payload.lan);
       if (payload.event === 'taskCreated') {
         syncTasks(payload.data.id); // 新建任务即成为当前任务
-      } else if (payload.event === 'taskUpdated' || payload.event === 'subtaskAdvanced') {
+      } else if (payload.event === 'taskUpdated') {
         syncTasks(); // 进度/状态回读
+      } else if (payload.event === 'subtaskAdvanced') {
+        mergeSubtask(payload.data); // 子任务实体入 map（runTeam plan 来源）
+        syncTasks();
       } else if (payload.event === 'sessionStateChanged') {
         mergeSession(payload.data);
         syncTasks(); // task.status 镜像主 session，随事件回读（活动条目已由 core 落讨论消息流）
+      } else if (payload.event === 'agentStarted' || payload.event === 'agentProgress' || payload.event === 'agentFinished') {
+        // 团队执行进度：只回读当前任务的执行状态（上弹团队 TAB 实时进度）
+        if (payload.data.taskId === store.get().activeTaskId) syncTeam(payload.data.taskId);
+      } else if (payload.event === 'artifactRegistered') {
+        if (payload.data.taskId === store.get().activeTaskId) syncArtifacts(payload.data.taskId);
+      } else if (payload.event === 'approvalRequested' || payload.event === 'approvalDecided' || payload.event === 'approvalAutoApproved') {
+        syncApprovals(); // 审批卡片：请求 / 裁决 / 自动批准都触发列表回读
       } else if (payload.event === 'discussionCreated') {
         syncDiscussions(payload.data.id); // 新建讨论即成为当前讨论
       } else if (payload.event === 'messageSent' || payload.event === 'messageWithdrawn') {
@@ -422,7 +486,12 @@
     },
     togglePopup(tabId) {
       const state = store.get();
-      store.set({ popupTab: state.popupTab === tabId ? null : tabId });
+      const next = state.popupTab === tabId ? null : tabId;
+      store.set({ popupTab: next });
+      // 打开分段即按需回读该 TAB 真数（终端池无事件，靠开面板时拉取保持新鲜）
+      if (next === 'team') syncTeam(state.activeTaskId);
+      else if (next === 'artifacts') syncArtifacts(state.activeTaskId);
+      else if (next === 'terminals') syncTerminals();
     },
     // 发送 ⇄ 停止：running→POST pause（紧急暂停，不消费输入）；
     // 否则先把消息 POST 进当前讨论（产品总监规则响应经 messageSent 事件回流），再按会话状态 resume/start
@@ -441,8 +510,63 @@
       if (session.status === 'paused') postJson(`/api/sessions/${session.id}/resume`);
       else if (session.status === 'pending') postJson(`/api/sessions/${session.id}/start`);
     },
+    // 自动批准：本地即时翻转 + POST /api/approvals/auto（持久化在 core 侧，重启仍生效）；
+    // core 未上线时只翻本地态（postJson 返回 null，回执分支自然跳过）
     toggleAutoApprove() {
-      store.set({ autoApprove: !store.get().autoApprove });
+      const next = !store.get().autoApprove;
+      store.set({ autoApprove: next });
+      postJson('/api/approvals/auto', { enabled: next }).then((flag) => {
+        if (flag) store.set({ autoApprove: flag.enabled });
+      });
+    },
+    // —— 团队执行（上弹团队 TAB 底部动作区）——
+    // 启动：当前任务的 subtask 按 agent 轮转分组为 plan；409 文案带回面板展示
+    startTeam() {
+      const state = store.get();
+      const task = selectors.activeTask(state);
+      const subtasks = (task && state.subtasks[task.id]) || [];
+      const agents = state.agents;
+      if (!task || !subtasks.length || !agents.length) return;
+      const plan = agents
+        .map((agent, index) => ({
+          agentId: agent.id,
+          subtaskIds: subtasks.filter((_, i) => i % agents.length === index).map((item) => item.id),
+        }))
+        .filter((entry) => entry.subtaskIds.length); // 轮转后为空的 agent 不进 plan
+      postJson(`/api/tasks/${task.id}/runTeam`, { plan }).then((result) => {
+        if (result && result.error) {
+          store.set({ teamError: result.error });
+          return;
+        }
+        store.set({ teamError: '' });
+        syncTeam(task.id);
+        syncTasks();
+      });
+    },
+    // 紧急暂停 / 恢复 / 停止：都走主会话语义（PM 拍板单会话，暂停即全局挂起执行单元）
+    pauseTeam() {
+      const session = selectors.mainSession(store.get());
+      if (session) postJson(`/api/sessions/${session.id}/pause`);
+    },
+    resumeTeam() {
+      const session = selectors.mainSession(store.get());
+      if (session) postJson(`/api/sessions/${session.id}/resume`);
+    },
+    stopTeam() {
+      const session = selectors.mainSession(store.get());
+      if (session) postJson(`/api/sessions/${session.id}/stop`);
+    },
+    // 审批裁决：消息流审批卡片【批准】【拒绝】→ REST 决议，事件回流刷新徽标
+    decideApproval(id, approved) {
+      postJson(`/api/approvals/${id}/decide`, { approved }).then(() => syncApprovals());
+    },
+    // 新建 Agent（发送框底栏 +）：{name, role} 入册后自动选中为当前 Agent
+    createAgent(name, role) {
+      if (!name) return;
+      postJson('/api/agents', { name, role: role || 'coder' }).then((agent) => {
+        if (!agent) return;
+        syncAgents().then(() => store.set({ selectedAgent: agent.id }));
+      });
     },
     selectAgent(id) {
       store.set({ selectedAgent: id });
