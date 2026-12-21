@@ -128,11 +128,8 @@ function startLanServer(eventBus, orchestrator, services) {
     // —— 系统监控（systemMonitor，1 秒粒度采样）——
     get('/api/system/monitor', () => systemMonitor.read(echo)),
 
-    // —— 本次 Trae 会话数据文件（session_memory jsonl 直接加载展示）——
-    get('/api/trae-session', () => {
-      const { files, turns } = traeSessionService.readTurns();
-      return { sessionId: traeSessionService.sessionId, files, turns };
-    }),
+    // —— 本次 Trae 会话原始数据文件（trae-session-raw.jsonl：原始 chat_message 直接解析展示）——
+    get('/api/trae-session', () => traeSessionService.describe()),
     post('/api/trae-session/sync', [], () => traeSessionService.sync(echo)),
 
     // —— 讨论室（discussionHub）：discussion CRUD ——
