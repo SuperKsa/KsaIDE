@@ -1,8 +1,12 @@
 // hover 注释解析纯逻辑探针（node 直接执行 commentHover.js，用用户原话示例做断言）
 import fs from 'node:fs';
+import path from 'node:path';
 import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
 
-const code = fs.readFileSync('D:/JOB/KsaIDE2/solo-studio/src/renderer/ui/commentHover.js', 'utf8');
+// 仓库根按本文件位置推导，换机器/换目录都能直接跑
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const code = fs.readFileSync(path.join(root, 'src/renderer/ui/commentHover.js'), 'utf8');
 const context = { window: { soloUi: {} } };
 vm.runInNewContext(code, context);
 const { resolve } = context.window.soloUi.commentHover;

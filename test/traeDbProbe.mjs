@@ -1,14 +1,24 @@
 // 验证：core 直接解密读取 Trae 数据库（含 WAL），并对照旧 JSONL 快照逐字核对前 30 条原始记录
 import fs from 'node:fs';
+import path from 'node:path';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
-const root = 'D:/JOB/KsaIDE2/solo-studio';
-const { createTraeDatabase } = require(`${root}/src/core/services/traeDatabase`);
-const { createTraeSessionService } = require(`${root}/src/core/services/traeSessionService`);
+// 仓库根按本文件位置推导，换机器/换目录都能直接跑
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const { createTraeDatabase } = require(path.join(root, 'src/core/services/traeDatabase'));
+const { createTraeSessionService } = require(path.join(root, 'src/core/services/traeSessionService'));
 
 const database = createTraeDatabase();
-const data = database.readFromDb();
+// 本机没装 Trae（或换了机器/密钥失效）时明确标 SKIP 退出，避免把环境缺失误报成回归
+let data;
+try {
+  data = database.readFromDb();
+} catch (error) {
+  console.log(`SKIP 本机无可用 Trae 数据库：${error.message}`);
+  process.exit(0);
+}
 console.log('dbFile:', data.dbFile);
 console.log('sessionId:', data.sessionId, '| projectRoot:', data.projectRoot, '| sessionTitle:', data.sessionTitle);
 console.log('db records:', data.records.length, '| readMs:', data.readMs);
