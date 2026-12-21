@@ -50,15 +50,39 @@
     { passive: false, capture: true }
   );
 
-  // —— 退出确认模态（防重复：已有 .quit-confirm 则不重弹）——
+  // —— 关闭未保存文件 / 退出确认（与壳层握手）——
+  // 主进程 close 拦截后回发 solo/quitRequested（≈ app:beforeClose）；确认退出发 solo/windowForceClose（≈ app:closeConfirmed）；
+  // 取消不发任何 IPC，壳层保持 close 拦截（≈ app:closeCanceled）。
+  const dirtyFileTitles = () => {
+    const right = window.soloStores.rightStore;
+    if (!right) return [];
+    const state = right.store.get();
+    return state.dirtyIds.map((id) => {
+      const file = state.openFiles.find((item) => item.id === id);
+      return file ? file.title : id;
+    });
+  };
+
   const showQuitConfirm = () => {
     if (document.querySelector('.quit-confirm')) return;
+    const dirty = dirtyFileTitles();
+    let content;
+    if (dirty.length) {
+      const list = ui.el('div', 'quit-confirm-list');
+      list.appendChild(ui.el('div', 'quit-confirm-warn', `有 ${dirty.length} 个文件尚未保存：`));
+      dirty.slice(0, 8).forEach((title) => list.appendChild(ui.el('div', 'quit-confirm-file', title)));
+      if (dirty.length > 8) list.appendChild(ui.el('div', 'quit-confirm-file', `…另有 ${dirty.length - 8} 个文件`));
+      list.appendChild(ui.el('div', 'quit-confirm-hint', '退出后这些修改将丢失。'));
+      content = list;
+    } else {
+      content = '当前没有未保存的更改，确认退出 SoloStudio？';
+    }
     const modal = ui.createModal({
       title: '退出 SoloStudio',
-      content: '当前没有可关闭的窗口区域，确认退出 SoloStudio？',
+      content,
       actions: [
         { label: '取消' },
-        { label: '退出', kind: 'danger', onClick: () => window.soloBridge.windowForceClose() },
+        { label: dirty.length ? '仍然退出' : '退出', kind: 'danger', onClick: () => window.soloBridge.windowForceClose() },
       ],
     });
     modal.el.classList.add('quit-confirm');
@@ -90,7 +114,8 @@
         right.actions.closeActiveFile();
         return;
       }
-      showQuitConfirm();
+      // 其余场景统一走壳层关闭请求：由主进程回发 beforeClose，再按脏文件确认
+      window.soloBridge.windowClose();
     },
     true
   );

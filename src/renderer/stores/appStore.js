@@ -15,6 +15,8 @@
 
     coreLan: null, // coreReady 事件带来的服务地址，一切 REST 都以它为根
     coreLoaded: false,
+    coreStatus: 'connecting', // connecting：等待 coreReady 地址；ready：可用；timeout：等待超时（视图出错误态 + 重试）
+    traeStatus: null, // 本机 Trae 数据库探测结果：{ available, dbFile, sessionTitle, recordCount } 或 { available:false, reason }
 
     // —— core 任务/团队/审批/终端（核心既有视图沿用）——
     tasks: [],
@@ -323,15 +325,56 @@
 
   let composerSeq = 0;
 
+  // 本机 Trae 数据库探测：读不到就给空态引导（安装/启动 Trae 后点【重新检测】）
+  const readTraeStatus = () =>
+    getJson('/api/trae-session')
+      .then((data) => {
+        if (data && data.error) return { available: false, reason: data.error };
+        return {
+          available: true,
+          dbFile: data.dbFile,
+          sessionTitle: data.sessionTitle,
+          recordCount: data.recordCount,
+        };
+      })
+      .catch((error) => ({ available: false, reason: error.message }));
+
   const actions = {
     // core 地址到达即全量加载一次；coreReady 与事件补发都带 lan，coreLoaded 保证只拉一次
     setCoreLan(lan) {
+      if (!lan) return;
       const loaded = store.get().coreLoaded;
-      store.set({ coreLan: lan });
-      if (lan && !loaded) {
+      store.set({ coreLan: lan, coreStatus: 'ready' });
+      if (!loaded) {
         store.set({ coreLoaded: true });
         actions.loadCore();
       }
+    },
+
+    // 重试探测本机内核：主进程若缓存了 coreReady 会先补发；再按 core 的候选端口直连 /api/ping 兜底
+    retryCore() {
+      if (store.get().coreStatus === 'connecting') return;
+      store.set({ coreStatus: 'connecting' });
+      window.soloBridge.notifyRendererReady();
+      const ports = [7788, 7890, 7910];
+      const probe = (index) => {
+        if (index >= ports.length) {
+          store.set({ coreStatus: 'timeout' });
+          return;
+        }
+        const origin = `http://127.0.0.1:${ports[index]}`;
+        fetch(`${origin}/api/ping`, { cache: 'no-store' })
+          .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
+          .then((info) => actions.setCoreLan((info && info.local) || origin))
+          .catch(() => probe(index + 1));
+      };
+      probe(0);
+    },
+
+    // 重新检测本机 Trae 环境（空态引导里的按钮）
+    refreshTraeStatus() {
+      if (!store.get().coreLan) return Promise.resolve();
+      return readTraeStatus().then((traeStatus) => store.set({ traeStatus }));
     },
 
     loadCore() {
@@ -345,6 +388,7 @@
       backfillSubtasks();
       getJson('/api/approvals/auto').then((flag) => store.set({ autoApprove: flag.enabled })).catch(logError);
       syncModels().catch(logError);
+      actions.refreshTraeStatus();
       // 项目首启：应用快照（激活项若与初始不同会触发 enterProject 载入该项目讨论）
       getJson('/api/projects').then((data) => {
         const before = store.get().activeProjectId;
@@ -807,6 +851,11 @@
   };
 
   stores.appStore = { store, actions, selectors };
+
+  // 内核就绪看门狗：12s 内没收到 coreReady 地址即转超时态，视图出错误态与【重试连接】，不再永久转圈
+  setTimeout(() => {
+    if (store.get().coreStatus === 'connecting' && !store.get().coreLan) store.set({ coreStatus: 'timeout' });
+  }, 12000);
 
   // 订阅 core 经 main 转发的事件：事件只驱动拉取/合并，真值始终是 REST
   window.soloBridge.onCoreEvent(actions.handleCoreEvent);
