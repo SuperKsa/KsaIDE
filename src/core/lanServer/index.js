@@ -17,7 +17,7 @@ function findLanIp() {
 function startLanServer(eventBus, orchestrator, services) {
   const {
     fileService, outlineService, gitService, terminalHost, systemMonitor, discussionHub,
-    agentRuntime, approvalHub, artifactStore,
+    agentRuntime, approvalHub, artifactStore, traeSessionService,
   } = services;
   // 多实例并行开发时端口可能被占：7788 → 7890 → 7910 顺延
   const candidatePorts = [7788, 7890, 7910];
@@ -127,6 +127,13 @@ function startLanServer(eventBus, orchestrator, services) {
 
     // —— 系统监控（systemMonitor，1 秒粒度采样）——
     get('/api/system/monitor', () => systemMonitor.read(echo)),
+
+    // —— 本次 Trae 会话数据文件（session_memory jsonl 直接加载展示）——
+    get('/api/trae-session', () => {
+      const { files, turns } = traeSessionService.readTurns();
+      return { sessionId: traeSessionService.sessionId, files, turns };
+    }),
+    post('/api/trae-session/sync', [], () => traeSessionService.sync(echo)),
 
     // —— 讨论室（discussionHub）：discussion CRUD ——
     get('/api/discussions', () => discussionHub.listDiscussions(echo)),

@@ -3,6 +3,7 @@ const { createEventBus } = require('./eventBus');
 const { createJsonStore } = require('./jsonStore');
 const { createTaskOrchestrator } = require('./taskOrchestrator');
 const { createDiscussionHub } = require('./services/discussionHub');
+const { createTraeSessionService } = require('./services/traeSessionService');
 const { createAgentRuntime } = require('./services/agentRuntime');
 const { createApprovalHub } = require('./services/approvalHub');
 const { createArtifactStore } = require('./services/artifactStore');
@@ -18,6 +19,8 @@ const eventBus = createEventBus();
 const store = createJsonStore();
 const orchestrator = createTaskOrchestrator({ store, eventBus });
 const discussionHub = createDiscussionHub({ store, eventBus });
+// 本次 Trae 会话数据文件加载（session_memory jsonl → 讨论消息），启动即同步一次
+const traeSessionService = createTraeSessionService({ discussionHub });
 
 // 域服务（M5）：多 Agent 并行运行时 / 审批中心 / 产出物登记（产出物与编排同走一份 store）
 const agentRuntime = createAgentRuntime({ eventBus, orchestrator });
@@ -70,9 +73,12 @@ eventBus.subscribe('lanListening', (lan) => {
 // 讨论室种子先跑：会话活动条目要落默认讨论，种子任务的 sessionStateChanged 才有落点
 discussionHub.seed(() => {
   orchestrator.seedDemo(() => {
-    startLanServer(eventBus, orchestrator, {
-      fileService, outlineService, gitService, terminalHost, systemMonitor, discussionHub,
-      agentRuntime, approvalHub, artifactStore,
+    traeSessionService.sync((result) => {
+      console.log(`[core] traeSession 数据文件 ${result.skipped ? '已是最新' : '已加载'} turns=${result.turns} files=${(result.files || []).length}`);
+      startLanServer(eventBus, orchestrator, {
+        fileService, outlineService, gitService, terminalHost, systemMonitor, discussionHub,
+        agentRuntime, approvalHub, artifactStore, traeSessionService,
+      });
     });
   });
 });

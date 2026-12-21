@@ -86,6 +86,7 @@
       if (!card) return;
       const entry = cards.get(card.dataset.itemId);
       if (!entry || entry.kind !== 'message' || entry.payload.role !== 'user') return;
+      if (entry.payload.meta && entry.payload.meta.imported) return; // 外部会话数据导入的消息不提供撤回/重编辑
       event.preventDefault();
       showMenu(event, entry.payload);
     });
@@ -131,19 +132,23 @@
         wrap.appendChild(bubble);
       } else {
         bubble.textContent = message.content;
-        const ops = ui.el('div', 'msg-user-actions');
-        const withdrawBtn = ui.el('button', 'msg-op', '撤回');
-        withdrawBtn.addEventListener('click', (event) => {
-          event.stopPropagation();
-          actions.withdrawMessage(message.id);
-        });
-        const editBtn = ui.el('button', 'msg-op', '编辑重发');
-        editBtn.addEventListener('click', (event) => {
-          event.stopPropagation();
-          openEditModal(message);
-        });
-        ops.append(withdrawBtn, editBtn);
-        wrap.append(ops, bubble);
+        // 外部会话数据导入的消息只读展示：不挂撤回/编辑重发操作
+        if (!(message.meta && message.meta.imported)) {
+          const ops = ui.el('div', 'msg-user-actions');
+          const withdrawBtn = ui.el('button', 'msg-op', '撤回');
+          withdrawBtn.addEventListener('click', (event) => {
+            event.stopPropagation();
+            actions.withdrawMessage(message.id);
+          });
+          const editBtn = ui.el('button', 'msg-op', '编辑重发');
+          editBtn.addEventListener('click', (event) => {
+            event.stopPropagation();
+            openEditModal(message);
+          });
+          ops.append(withdrawBtn, editBtn);
+          wrap.append(ops);
+        }
+        wrap.append(bubble);
       }
       card.appendChild(wrap);
       return card;

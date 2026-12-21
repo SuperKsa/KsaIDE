@@ -262,7 +262,8 @@
 
   const syncMessages = (discussionId) => {
     if (!discussionId || !store.get().coreLan) return;
-    getJson(`/api/discussions/${discussionId}/messages`).then((page) => {
+    // limit=200：本次会话数据文件导入的讨论消息较多（每轮含步骤行），单次拉取上限提高避免截断
+    getJson(`/api/discussions/${discussionId}/messages?limit=200`).then((page) => {
       store.set({ messages: { ...store.get().messages, [discussionId]: page.items } });
     });
   };

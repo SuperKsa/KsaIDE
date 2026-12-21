@@ -308,16 +308,49 @@ function createDiscussionHub({ store, eventBus }) {
     stopped: '会话已停止',
   };
 
+  // 活动落点：默认讨论（第一条 open），但跳过外部会话数据导入的讨论（不污染导入内容）
+  const activityTarget = () => openDiscussions().find((item) => item.source !== 'traeSession') || openDiscussions()[0];
+
   function logSessionActivity(session, cb) {
-    const target = openDiscussions()[0];
+    const target = activityTarget();
     const label = activityLabels[session.status] || `会话状态 ${session.status}`;
     const stored = insertMessage({ discussionId: target.id, role: 'agent', speaker: 'core', content: `${label} · 会话 ${session.id} · 目标：${session.goal}` });
     return cb(stored);
   }
 
+  // 外部会话数据文件导入：按 source 定位讨论，内容指纹一致则跳过；否则整体重建消息并广播刷新
+  function syncImportedDiscussion(input, cb) {
+    const existing = orderedDiscussions().find((item) => item.source === input.source);
+    if (existing && existing.sourceHash === input.hash) {
+      return cb({ discussion: existing, turns: input.turns, skipped: true });
+    }
+    let discussion = existing;
+    if (!discussion) {
+      // order = -1：排在首位，启动后即默认展示（数据文件内容 = 本次会话记录）
+      discussion = store.insert('discussions', {
+        id: mkId('discussion'), title: input.title, status: 'open', summary: input.summary || '',
+        order: -1, source: input.source, createdAt: Date.now(),
+      }, echo);
+    } else {
+      for (const old of all('messages').filter((item) => item.discussionId === discussion.id)) {
+        store.remove('messages', old.id, echo);
+      }
+    }
+    const rows = input.messages.map((spec) => ({
+      id: mkId('msg'), discussionId: discussion.id, role: spec.role, speaker: spec.speaker || null,
+      content: spec.content, ts: spec.ts, status: 'sent', contextBudget: true, reEditOf: null, meta: spec.meta || null,
+    }));
+    if (rows.length) store.insertMany('messages', rows, echo);
+    discussion = store.update('discussions', discussion.id, {
+      title: input.title, summary: input.summary || '', sourceHash: input.hash, sourceFiles: input.files || [],
+    }, echo);
+    eventBus.publish('discussionCreated', discussion);
+    return cb({ discussion, turns: input.turns, skipped: false });
+  }
+
   // Agent 执行步骤完成落默认讨论消息（精修：步骤持久化展示，content 为「标题 · 细节」，meta 带步骤元信息）
   function logAgentStep(step, cb) {
-    const target = openDiscussions()[0];
+    const target = activityTarget();
     const stored = insertMessage({
       discussionId: target.id,
       role: 'agent',
@@ -338,7 +371,7 @@ function createDiscussionHub({ store, eventBus }) {
     createDiscussion, listDiscussions, renameDiscussion, closeDiscussion,
     sendMessage, withdrawMessage, reEditMessage, listMessages,
     convene, speak, pause, resume, conclude, listSubmeetings, getSubmeeting,
-    digest, logSessionActivity, logAgentStep, seed,
+    digest, logSessionActivity, logAgentStep, syncImportedDiscussion, seed,
   };
 }
 

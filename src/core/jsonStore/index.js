@@ -62,6 +62,14 @@ function createJsonStore() {
     return cb(clone(item));
   }
 
+  // 批量写入：一次落盘（外部会话数据一次导入几十条消息时，避免逐条原子写的开销）
+  function insertMany(collection, items, cb) {
+    const rows = bucket(collection);
+    for (const item of items) rows.push(clone(item));
+    persist();
+    return cb(clone(items));
+  }
+
   function update(collection, id, patch, cb) {
     const target = bucket(collection).find((item) => item.id === id);
     Object.assign(target, patch);
@@ -80,7 +88,7 @@ function createJsonStore() {
     return cb(bucket(collection).filter(match).map(clone));
   }
 
-  return { get, set, insert, update, remove, query };
+  return { get, set, insert, insertMany, update, remove, query };
 }
 
 module.exports = { createJsonStore };
