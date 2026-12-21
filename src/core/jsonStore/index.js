@@ -22,7 +22,20 @@ function createJsonStore() {
     fs.mkdirSync(dataDir, { recursive: true });
     const tmpPath = `${filePath}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2));
-    fs.renameSync(tmpPath, filePath);
+    renameWithRetry(tmpPath, filePath);
+  }
+
+  // 系统边界：杀软实时扫描锁住 store.json 会让 rename 报 EPERM（首启偶发），
+  // 短重试 3 次 × 100ms 退避让扫描让开，仍失败才抛错
+  function renameWithRetry(from, to) {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return fs.renameSync(from, to);
+      } catch (err) {
+        if (err.code !== 'EPERM' || attempt >= 3) throw err;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+      }
+    }
   }
 
   // get/set 读写 meta 键值区（种子标记等小数据）；insert 及以下操作集合

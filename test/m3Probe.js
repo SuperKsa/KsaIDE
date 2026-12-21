@@ -122,14 +122,20 @@ const probeScript = `(async () => {
   check('右键新建文件', !!newRow);
 
   if (newRow) {
-    const items2 = await openMenu(newRow);
-    if (items2) items2.find((i) => i.textContent === '复制路径').click();
-    await sleep(300);
+    // 剪贴板 API 要求文档持有焦点（窗口被别的应用抢焦时 writeText/readText 抛 NotAllowedError），
+    // 每轮先抢回焦点再重新执行复制，仍失败才记失败
     let clipText = '';
-    try {
-      clipText = await navigator.clipboard.readText();
-    } catch (error) {
-      clipText = 'ERR:' + error.message;
+    for (let attempt = 0; attempt < 5 && !clipText.includes('m3-probe-tmp.txt'); attempt += 1) {
+      window.focus();
+      const menuItems = await openMenu(newRow);
+      if (menuItems) menuItems.find((i) => i.textContent === '复制路径').click();
+      await sleep(300);
+      try {
+        clipText = await navigator.clipboard.readText();
+      } catch (error) {
+        clipText = 'ERR:' + error.message;
+      }
+      if (!clipText.includes('m3-probe-tmp.txt')) await sleep(400);
     }
     check('复制路径进剪贴板', clipText.includes('m3-probe-tmp.txt'), clipText.slice(0, 70));
 
@@ -267,6 +273,10 @@ app.whenReady().then(() => {
   // 截图取证：置顶聚焦，避免被遮挡时 Chromium 跳过绘制（M1 已踩过的坑）
   win.setAlwaysOnTop(true);
   win.focus();
+  // 剪贴板断言要求文档持续持有焦点：运行期系统焦点被抢会让 writeText/readText 抛 NotAllowedError，
+  // 探针期间每 400ms 抢回一次（仅测试进程内的保焦定时器）
+  const focusKeeper = setInterval(() => { if (win && !win.isDestroyed()) win.focus(); }, 400);
+  app.on('before-quit', () => clearInterval(focusKeeper));
   win.webContents.on('console-message', (_event, level, message) => {
     const isError = typeof level === 'string' ? level === 'error' : level >= 3;
     if (isError) consoleIssues.push(message);

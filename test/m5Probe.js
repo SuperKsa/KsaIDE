@@ -275,9 +275,11 @@ const probeScript = `(async () => {
     check('新建 Agent 入册 +1', !!created && created.length === beforeAgents + 1,
       'before=' + beforeAgents + ' after=' + (created && created.length));
     const agentSelect = qa('.send-footer .send-select')[0];
-    const optionShown = await until(() => Array.from(agentSelect.options).some((o) => o.label.includes('m5-probe-agent')), 4000);
-    check('下拉出现新 Agent 并被选中', !!optionShown && agentSelect.options[agentSelect.selectedIndex].label.includes('m5-probe-agent'),
-      agentSelect.options[agentSelect.selectedIndex].label);
+    // 断言以「选中态」为准：store.json 跨跑可能残留同名旧 Agent，仅等 option 出现会误判为已选中
+    const selectedLabel = () => (agentSelect.options[agentSelect.selectedIndex] || {}).label || '';
+    const selectedShown = await until(() => selectedLabel().includes('m5-probe-agent'), 6000);
+    check('下拉出现新 Agent 并被选中', !!selectedShown,
+      'selIdx=' + agentSelect.selectedIndex + ' storeSel=' + store.get().selectedAgent + ' label=' + selectedLabel());
   } else {
     check('新建 Agent 入册 +1', false, '模态未弹出');
     check('下拉出现新 Agent 并被选中', false, '跳过');

@@ -98,17 +98,17 @@ const probeScript = `(async () => {
   }
   let expectedActivity = '';
   if (session.status === 'running') {
-    await api('/api/sessions/' + session.id + '/pause');
+    await api('/api/sessions/' + session.id + '/pause', {}); // 带空 body 才走 POST（不带会被发成 GET→405）
     expectedActivity = '会话已暂停';
   } else if (session.status === 'paused') {
-    await api('/api/sessions/' + session.id + '/resume');
+    await api('/api/sessions/' + session.id + '/resume', {});
     expectedActivity = '会话已启动';
   } else {
-    await api('/api/sessions/' + session.id + '/start');
+    await api('/api/sessions/' + session.id + '/start', {});
     expectedActivity = '会话已启动';
   }
   const activityShown = await until(() => cardTitles().includes(expectedActivity), 6000);
-  check('会话活动条目落讨论流', !!activityShown, expectedActivity);
+  check('会话活动条目落讨论流', !!activityShown, expectedActivity + ' || cards=' + cardTitles().join('|'));
   // 等 store 真正反映本次状态迁移（活动卡可能由上一轮的旧条目提前满足断言，不能作为同步依据）
   const targetStatus = expectedActivity === '会话已暂停' ? 'paused' : 'running';
   await until(() => {
@@ -127,7 +127,7 @@ const probeScript = `(async () => {
   let clickDisc = null;
   for (let attempt = 0; attempt < 3 && !sentMsg; attempt += 1) {
     const list = await api('/api/sessions');
-    for (const item of list.filter((s) => s.status === 'running')) await api('/api/sessions/' + item.id + '/pause');
+    for (const item of list.filter((s) => s.status === 'running')) await api('/api/sessions/' + item.id + '/pause', {});
     await until(() => {
       const s = selectors.mainSession(store.get());
       return !s || s.status !== 'running';
