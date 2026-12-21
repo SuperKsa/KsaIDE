@@ -345,15 +345,14 @@ function createDiscussionHub({ store, eventBus, getActiveProjectId = () => null 
         id: mkId('discussion'), title: input.title, status: 'open', summary: input.summary || '',
         order: -1, source: input.source, projectId, createdAt: Date.now(),
       }, echo);
-    } else {
-      // 批量移除旧消息（一次落盘）：会话原始库每次新增消息都会触发重建，逐条写会放大成分钟级耗时
-      store.removeWhere('messages', (item) => item.discussionId === discussion.id, () => {});
     }
     const rows = input.messages.map((spec) => ({
       id: mkId('msg'), discussionId: discussion.id, role: spec.role, speaker: spec.speaker || null,
       content: spec.content, ts: spec.ts, status: 'sent', contextBudget: true, reEditOf: null, meta: spec.meta || null,
     }));
-    if (rows.length) store.insertMany('messages', rows, echo);
+    // 重建已有讨论：旧消息整体替换为本次新消息，一次落盘（避免逐条写/两次全量写放大耗时）
+    if (existing) store.replaceMany('messages', (item) => item.discussionId === discussion.id, rows, echo);
+    else if (rows.length) store.insertMany('messages', rows, echo);
     discussion = store.update('discussions', discussion.id, {
       title: input.title, summary: input.summary || '', sourceHash: input.hash, sourceFiles: input.files || [], projectId,
     }, echo);

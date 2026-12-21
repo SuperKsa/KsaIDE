@@ -36,13 +36,15 @@ const child = spawn(process.execPath, [path.join(appRoot, 'src/core/index.js')],
 });
 
 let lan = '';
+let local = '';
 const ready = new Promise((resolve, reject) => {
   const timer = setTimeout(() => reject(new Error('core 启动超时')), 60000);
   child.stdout.on('data', (chunk) => {
     const text = chunk.toString();
-    const match = text.match(/coreReady lan=(\S+)/);
+    const match = text.match(/coreReady lan=(\S+)(?: local=(\S+))?/);
     if (match && !lan) {
       lan = match[1];
+      local = match[2] || '';
       clearTimeout(timer);
       resolve();
     }
@@ -50,8 +52,10 @@ const ready = new Promise((resolve, reject) => {
   child.stderr.on('data', (chunk) => process.stderr.write(`[core-err] ${chunk}`));
 });
 
+// 本机请求优先走 local 回环（与 renderer 一致，避免代理/虚拟网卡干扰）；lan 仍用于断言局域网地址
+const apiBase = () => local || lan;
 const api = async (method, url, body) => {
-  const response = await fetch(`${lan}${url}`, {
+  const response = await fetch(`${apiBase()}${url}`, {
     method,
     headers: body ? { 'Content-Type': 'application/json' } : undefined,
     body: body ? JSON.stringify(body) : undefined,
@@ -60,12 +64,29 @@ const api = async (method, url, body) => {
   return { status: response.status, data };
 };
 
+const waitFor = async (probe, timeout = 45000) => {
+  const start = Date.now();
+  while (Date.now() - start < timeout) {
+    try {
+      if (await probe()) return true;
+    } catch { /* 重试 */ }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  return false;
+};
+
 try {
   await ready;
   check('coreReady lan 为局域网地址', /^http:\/\/\d+\.\d+\.\d+\.\d+:\d+$/.test(lan), lan);
 
   const ping = await api('GET', '/api/ping');
   check('GET /api/ping', ping.status === 200 && ping.data.ok === true);
+  check('ping 返回局域网地址与本机回环地址', /^http:\/\/\d+\.\d+\.\d+\.\d+:\d+$/.test(ping.data.lan || '') && !/198\.1[89]\./.test(ping.data.lan || '') && /^http:\/\/127\.0\.0\.1:\d+$/.test(ping.data.local || ''), `${ping.data.lan} | ${ping.data.local}`);
+  // 等待启动后异步加载的 Trae 会话完成（激活项目切到 Trae 工作区）
+  await waitFor(async () => {
+    const projects = await api('GET', '/api/projects');
+    return projects.data && projects.data.activeId && path.resolve(projects.data.activeId).toLowerCase() === path.resolve('d:\\JOB\\KsaIDE2').toLowerCase();
+  });
 
   // 项目：旧配置迁移 + Trae 工作区项目自动激活
   const projects = await api('GET', '/api/projects');

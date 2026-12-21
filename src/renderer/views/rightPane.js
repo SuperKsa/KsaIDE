@@ -133,13 +133,16 @@
     // —— 设置视图（右侧顶部【设置】TAB 激活时显示，覆盖工作区）——
     const settingsPanel = views.createSettingsPanel({ store, actions, selectors: window.soloStores.appStore.selectors });
 
-    el.append(workspaceEl, settingsPanel.el);
+    const coreConnecting = ui.el('div', 'core-connecting');
+    coreConnecting.append(ui.el('span', 'loading-spinner'), ui.el('span', 'loading-text', '正在连接内核…'));
+    el.append(workspaceEl, settingsPanel.el, coreConnecting);
 
     // appStore → 右列：core 地址、项目切换、右侧主视图切换
     let lastProjectKey = '__init__';
     let prevMainView = null;
     store.subscribe((state) => {
       rightActions.setLan(state.coreLan);
+      coreConnecting.classList.toggle('core-connecting--visible', !state.coreLoaded || !state.coreLan);
       const project = state.activeProject ? { id: state.activeProject.id, root: state.activeProject.root, kind: state.activeProject.kind } : null;
       const projectKey = project ? `${project.id}|${project.root}|${project.kind}` : '';
       if (projectKey !== lastProjectKey) {

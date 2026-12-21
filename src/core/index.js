@@ -42,10 +42,11 @@ const traeDatabase = createTraeDatabase();
 const traeSessionService = createTraeSessionService({ discussionHub, traeDatabase });
 
 let lanAddress = '';
+let localAddress = '';
 // 只有 fork 出来的 core 才有 IPC 通道；单独 node 起 core（白盒验收）时无 main 可转，直接跳过
 const sendToMain = (payload) => { if (process.send) process.send(payload); };
 
-// 状态事件经现有 IPC 骨干转发给 renderer：payload.event 标事件名，附带 lan 维持 coreReady 通道契约
+// 状态事件经现有 IPC 骨干转发给 renderer：payload.event 标事件名，附带 lan/local 维持 coreReady 通道契约
 const stateEvents = ['taskCreated', 'taskUpdated', 'sessionStateChanged', 'subtaskAdvanced',
   'discussionCreated', 'messageSent', 'messageWithdrawn', 'submeetingConvened', 'submeetingConcluded', 'submeetingUpdated',
   'agentStarted', 'agentProgress', 'agentFinished', 'agentStep',
@@ -53,7 +54,7 @@ const stateEvents = ['taskCreated', 'taskUpdated', 'sessionStateChanged', 'subta
   'projectChanged', 'modelChanged'];
 for (const eventName of stateEvents) {
   eventBus.subscribe(eventName, (data) => {
-    sendToMain({ channel: 'coreReady', payload: { event: eventName, data, lan: lanAddress } });
+    sendToMain({ channel: 'coreReady', payload: { event: eventName, data, lan: lanAddress, local: localAddress } });
   });
 }
 
@@ -78,13 +79,14 @@ projectService.onActivate((project) => {
 });
 
 // channel 名须与 main 的 ipcChannels 键名一致，main 据此查表转发给 renderer
-eventBus.subscribe('lanListening', (lan) => {
-  lanAddress = lan;
-  sendToMain({ channel: 'coreReady', payload: { lan, pid: process.pid } });
-  console.log(`[core] coreReady lan=${lan} pid=${process.pid}`);
+eventBus.subscribe('lanListening', (info) => {
+  lanAddress = info.lan;
+  localAddress = info.local;
+  sendToMain({ channel: 'coreReady', payload: { lan: lanAddress, local: localAddress, pid: process.pid } });
+  console.log(`[core] coreReady lan=${lanAddress} local=${localAddress} pid=${process.pid}`);
 });
 
-// 启动顺序：项目初始化 → 存量讨论归属迁移 → Trae 会话绑定工作区项目并激活 → 各默认数据 → lanServer
+// 启动顺序：项目初始化 + 存量讨论迁移 → 立即起 lanServer（首屏尽快可用）→ 稍后加载 Trae 原始库并同步会话
 projectService.initialize();
 applyProject(projectService.active());
 const defaultProjectId = projectService.defaultProjectId();
@@ -94,30 +96,34 @@ store.query('discussions', null, (rows) => {
   });
 });
 
-let traeProjectId = projectService.activeId();
-let traeReady = false;
-try {
-  const info = traeSessionService.database.readFromDb();
-  traeReady = true;
-  if (info.projectRoot && fs.existsSync(info.projectRoot)) {
-    const project = projectService.ensureLocal(info.projectRoot, { activate: true });
-    applyProject(project);
-    traeProjectId = project.id;
+// Trae 原始库加载：延后到 lanServer 启动之后，避免读库/重建会话阻塞首屏
+const loadTraeSession = () => {
+  let traeProjectId = projectService.activeId();
+  let traeReady = false;
+  try {
+    const info = traeSessionService.database.readFromDb();
+    traeReady = true;
+    if (info.projectRoot && fs.existsSync(info.projectRoot)) {
+      const project = projectService.ensureLocal(info.projectRoot, { activate: true });
+      applyProject(project);
+      traeProjectId = project.id;
+    }
+  } catch (error) {
+    console.log(`[core] Trae 数据库暂不可读：${error.message}`);
   }
-} catch (error) {
-  console.log(`[core] Trae 数据库暂不可读：${error.message}`);
-}
+  const finish = (result) => {
+    console.log(`[core] traeSession 数据库${result.skipped ? '无变化' : '已加载'} records=${result.records || 0} turns=${result.turns || 0} files=${(result.files || []).length}`);
+  };
+  if (traeReady) traeSessionService.sync({ projectId: traeProjectId }, finish);
+  else finish({ skipped: true, records: 0, turns: 0, files: [] });
+};
 
 discussionHub.ensureProjectDiscussion(projectService.activeId(), () => {
   orchestrator.seedDemo(() => {
-    const finishStart = (result) => {
-      console.log(`[core] traeSession 数据库${result.skipped ? '无变化' : '已加载'} records=${result.records || 0} turns=${result.turns || 0} files=${(result.files || []).length}`);
-      startLanServer(eventBus, orchestrator, {
-        fileService, outlineService, gitService, terminalHost, systemMonitor, discussionHub,
-        agentRuntime, approvalHub, artifactStore, traeSessionService, modelService, projectService,
-      });
-    };
-    if (traeReady) traeSessionService.sync({ projectId: traeProjectId }, finishStart);
-    else finishStart({ skipped: true, records: 0, turns: 0, files: [] });
+    startLanServer(eventBus, orchestrator, {
+      fileService, outlineService, gitService, terminalHost, systemMonitor, discussionHub,
+      agentRuntime, approvalHub, artifactStore, traeSessionService, modelService, projectService,
+    });
+    setTimeout(loadTraeSession, 150);
   });
 });

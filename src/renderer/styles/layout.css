@@ -13,9 +13,9 @@
   border-bottom: 1px solid var(--color-border);
   -webkit-app-region: drag;
 }
-.titlebar .solo-tabrow,
-.titlebar button,
-.core-status { -webkit-app-region: no-drag; }
+.titlebar .solo-tab,
+.titlebar .solo-tab-create,
+.titlebar button { -webkit-app-region: no-drag; }
 .titlebar-projects {
   height: 26px;
   min-height: 26px;

@@ -64,12 +64,12 @@ function createFileService({ eventBus }) {
       // 文件夹在前、同类按名称排序（资源管理器惯例）
       .sort((a, b) => (a.isDirectory() === b.isDirectory() ? a.name.localeCompare(b.name) : a.isDirectory() ? -1 : 1));
 
-  // 递归建树：节点结构与 renderer 的 tree 控件一致 { id, label, kind, expanded, children }
-  const buildTree = (dir, depth) =>
+  // 只列一层子项（懒加载）：节点结构 { id, label, kind }，文件夹 children 由展开时再按需拉取
+  // 大仓库（上万文件）一次性递归建树会阻塞 core 数秒并传回巨量 JSON，因此改为逐层加载
+  const listChildren = (dir) =>
     readDir(dir).map((entry) => {
       const full = path.join(dir, entry.name);
-      if (!entry.isDirectory()) return { id: full, label: entry.name, kind: 'file' };
-      return { id: full, label: entry.name, kind: 'folder', expanded: depth < 2, children: buildTree(full, depth + 1) };
+      return { id: full, label: entry.name, kind: entry.isDirectory() ? 'folder' : 'file' };
     });
 
   // 文件系统错误翻译成 HTTP 语义：路径不存在 404，其余（权限/类型等）400
@@ -95,48 +95,36 @@ function createFileService({ eventBus }) {
 
   const isRemote = () => project && project.kind === 'remote';
 
-  // 远程目录树：远端 sh 递归输出 D/F 路径行，本地组装成树（同本地规则：文件夹在前、同类按名称排序）
+  // 远程目录：只列一层子项（懒加载，与本地一致）；远端 sh 输出 D/F + 绝对路径行
   const remoteList = async (dir) => {
     const target = dir || project.root;
     const script = [
       `cd ${remoteQuote(target)} || exit 3`,
-      '__solo_walk() {',
-      '  for p in "$1"/*; do',
-      '    [ -e "$p" ] || continue',
-      '    b=${p##*/}',
-      '    case "$b" in node_modules|.git) continue;; esac',
-      '    if [ -d "$p" ]; then printf \'D\\t%s\\n\' "$p"; __solo_walk "$p"; else printf \'F\\t%s\\n\' "$p"; fi',
-      '  done',
-      '}',
-      '__solo_start=$(pwd)',
-      '__solo_walk "$__solo_start"',
+      '__solo_pwd=$(pwd)',
+      'for p in * .[!.]*; do',
+      '  [ -e "$p" ] || continue',
+      '  b=${p##*/}',
+      '  case "$b" in node_modules|.git) continue;; esac',
+      '  if [ -d "$p" ]; then printf \'D\\t%s/%s\\n\' "$__solo_pwd" "$b"; else printf \'F\\t%s/%s\\n\' "$__solo_pwd" "$b"; fi',
+      'done',
     ].join('\n');
     const output = await remoteSsh.execRemote(project, script, { timeout: 30000 });
-    const groups = new Map(); // 父目录 → 子项列表
-    const addChild = (parent, child) => {
-      if (!groups.has(parent)) groups.set(parent, []);
-      groups.get(parent).push(child);
-    };
+    const entries = [];
     for (const line of output.split('\n')) {
       if (!line || (line[0] !== 'D' && line[0] !== 'F')) continue;
       const tab = line.indexOf('\t');
       if (tab < 0) continue;
-      const full = line.slice(tab + 1);
+      const full = line.slice(tab + 1).replace(/\/{2,}/g, '/');
       if (!full.startsWith('/')) continue;
       const name = full.slice(full.lastIndexOf('/') + 1);
-      const parent = full.slice(0, full.lastIndexOf('/')) || '/';
-      if (name && !skipNames.has(name)) addChild(parent, { full, name, isDir: line[0] === 'D' });
+      if (!name || skipNames.has(name)) continue;
+      entries.push({ full, name, isDir: line[0] === 'D' });
     }
-    const build = (parent, depth) => {
-      const list = groups.get(parent) || [];
-      list.sort((a, b) => (a.isDir === b.isDir ? a.name.localeCompare(b.name) : a.isDir ? -1 : 1));
-      return list.map((entry) =>
-        entry.isDir
-          ? { id: entry.full, label: entry.name, kind: 'folder', expanded: depth < 2, children: build(entry.full, depth + 1) }
-          : { id: entry.full, label: entry.name, kind: 'file' }
-      );
+    entries.sort((a, b) => (a.isDir === b.isDir ? a.name.localeCompare(b.name) : a.isDir ? -1 : 1));
+    return {
+      path: target,
+      children: entries.map((entry) => ({ id: entry.full, label: entry.name, kind: entry.isDir ? 'folder' : 'file' })),
     };
-    return { path: target, children: build(target, 0) };
   };
 
   const remoteWrite = async (file, content) => {
@@ -155,12 +143,12 @@ function createFileService({ eventBus }) {
     project: current,
     rootPath: () => (project ? project.root : ''),
 
-    // 列目录树：dir 缺省即项目根；未打开项目返回空树
+    // 列目录（单层懒加载）：dir 缺省即项目根；未打开项目返回空
     list(dir, cb) {
       if (!project) return cb({ path: '', children: [] });
       if (isRemote()) return cb(remoteList(dir));
       const target = dir || project.root;
-      return cb(attempt(() => ({ path: target, children: buildTree(target, 0) })));
+      return cb(attempt(() => ({ path: target, children: listChildren(target) })));
     },
 
     read(file, cb) {

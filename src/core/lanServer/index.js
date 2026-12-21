@@ -4,13 +4,27 @@ const http = require('node:http');
 const os = require('node:os');
 const { createRoutes } = require('../routes');
 
+// 选真实局域网 IPv4：跳过回环/链路本地，优先 192.168/10/172.16-31，排除代理 TUN（198.18/19）与常见虚拟网卡
 function findLanIp() {
   const interfaces = os.networkInterfaces();
-  for (const name of Object.keys(interfaces)) {
-    for (const entry of interfaces[name]) {
-      if (entry.family === 'IPv4' && !entry.internal) return entry.address;
+  const virtualName = /(flclash|clash|mihomo|meta|vethernet|wsl|hyper-v|vmware|virtualbox|vbox|docker|loopback|tap|tun|tailscale|zerotier|npcap)/i;
+  const candidates = [];
+  for (const [name, entries] of Object.entries(interfaces)) {
+    for (const entry of entries || []) {
+      if (entry.family !== 'IPv4' || entry.internal) continue;
+      const ip = entry.address;
+      if (ip.startsWith('169.254.') || ip.startsWith('127.')) continue;
+      let score = 10;
+      if (/^192\.168\./.test(ip)) score = 40;
+      else if (/^10\./.test(ip)) score = 30;
+      else if (/^172\.(1[6-9]|2\d|3[01])\./.test(ip)) score = 30;
+      if (/^198\.1[89]\./.test(ip)) score -= 100; // Clash TUN 等保留网段，不是真实局域网地址
+      if (virtualName.test(name)) score -= 60;
+      candidates.push({ ip, score });
     }
   }
+  candidates.sort((a, b) => b.score - a.score);
+  return candidates.length ? candidates[0].ip : '127.0.0.1';
 }
 
 function startLanServer(eventBus, orchestrator, services) {
@@ -18,13 +32,18 @@ function startLanServer(eventBus, orchestrator, services) {
   const candidatePorts = process.env.SOLO_LAN_PORT ? [Number(process.env.SOLO_LAN_PORT)] : [7788, 7890, 7910];
   const lanIp = findLanIp();
   let currentLan = '';
+  let currentLocal = '';
   // 渲染层以 file:// 起页，跨源读取接口需放行
   const corsHeaders = {
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Headers': 'content-type',
     'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
   };
-  const routes = createRoutes({ eventBus, orchestrator, services, corsHeaders, getLan: () => currentLan });
+  const routes = createRoutes({
+    eventBus, orchestrator, services, corsHeaders,
+    getLan: () => currentLan,
+    getLocal: () => currentLocal,
+  });
 
   // 表驱动分发：命中路径但方法不符 → 405，全未命中 → 404；response 交给需要裸写响应的路由（SSE）
   function dispatch(method, path, query, body, response) {
@@ -113,9 +132,11 @@ function startLanServer(eventBus, orchestrator, services) {
     });
     server.listen(port, '0.0.0.0', () => {
       currentLan = `http://${lanIp}:${port}`;
+      // 本机回环地址：Electron renderer 自身请求走 127.0.0.1，避免系统代理/虚拟网卡（Clash TUN 等）劫持
+      currentLocal = `http://127.0.0.1:${port}`;
       // 经事件总线广播，core 入口订阅后向 main 上报 coreReady
-      eventBus.publish('lanListening', currentLan);
-      console.log(`[core] lanServer 监听 http://0.0.0.0:${port} → ${currentLan}`);
+      eventBus.publish('lanListening', { lan: currentLan, local: currentLocal });
+      console.log(`[core] lanServer 监听 http://0.0.0.0:${port} → ${currentLan}（本机 ${currentLocal}）`);
     });
   }
 

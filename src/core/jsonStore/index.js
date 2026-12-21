@@ -18,10 +18,11 @@ function createJsonStore() {
   }
 
   // 原子写：先写临时文件再 rename，进程中途被杀也不会留下损坏的 store.json
+  // 紧凑 JSON（无缩进）：会话导入有数千条消息时体积/序列化耗时明显更小
   function persist() {
     fs.mkdirSync(dataDir, { recursive: true });
     const tmpPath = `${filePath}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2));
+    fs.writeFileSync(tmpPath, JSON.stringify(state));
     renameWithRetry(tmpPath, filePath);
   }
 
@@ -83,11 +84,13 @@ function createJsonStore() {
     return cb(id);
   }
 
-  // 批量删除：按谓词一次过滤、只落盘一次（重建导入会话数千条消息时避免逐条原子写）
-  function removeWhere(collection, predicate, cb) {
-    state[collection] = bucket(collection).filter((item) => !predicate(item));
+  // 批量替换：移除满足谓词的旧项并追加新项，一次落盘（重建导入会话数千条消息时使用）
+  function replaceMany(collection, predicate, items, cb) {
+    const kept = bucket(collection).filter((item) => !predicate(item));
+    for (const item of items) kept.push(clone(item));
+    state[collection] = kept;
     persist();
-    return cb(null);
+    return cb(clone(items));
   }
 
   function query(collection, predicate, cb) {
@@ -95,7 +98,7 @@ function createJsonStore() {
     return cb(bucket(collection).filter(match).map(clone));
   }
 
-  return { get, set, insert, insertMany, update, remove, removeWhere, query };
+  return { get, set, insert, insertMany, update, remove, replaceMany, query };
 }
 
 module.exports = { createJsonStore };

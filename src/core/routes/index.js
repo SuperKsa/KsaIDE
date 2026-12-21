@@ -1,6 +1,6 @@
 // 路由表（服务层，不计内核骨架）：把 lanServer 的 REST 路径集中成表驱动结构
 // 支持同步/异步（Promise）处理结果：远程项目文件、git、SSH 探测都会返回 Promise，由分发层统一等待
-function createRoutes({ eventBus, orchestrator, services, corsHeaders, getLan }) {
+function createRoutes({ eventBus, orchestrator, services, corsHeaders, getLan, getLocal }) {
   const {
     fileService, outlineService, gitService, terminalHost, systemMonitor, discussionHub,
     agentRuntime, approvalHub, artifactStore, traeSessionService, modelService, projectService,
@@ -46,7 +46,7 @@ function createRoutes({ eventBus, orchestrator, services, corsHeaders, getLan })
   };
 
   return [
-    { method: 'GET', path: '/api/ping', handle: () => ({ code: 200, data: { ok: true, lan: getLan() } }) },
+    { method: 'GET', path: '/api/ping', handle: () => ({ code: 200, data: { ok: true, lan: getLan(), local: getLocal ? getLocal() : '' } }) },
     get('/api/tasks', () => orchestrator.listTasks(echo)),
     post('/api/tasks', ['title'], (body) => orchestrator.createTask({ title: body.title }, (created) => created.task)),
     { method: 'GET', path: '/api/tasks/:id', handle: ({ params }) => ({ code: 200, data: orchestrator.getTask(params.id, echo) }) },

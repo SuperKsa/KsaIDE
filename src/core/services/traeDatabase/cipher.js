@@ -130,8 +130,10 @@ function openTraeDb({ dbPath, encKeyHex }) {
     cache.clear(); // 页内容可能被 WAL 覆盖，简单整体失效
   };
 
+  // 打开时刷新一次源信息（WAL 已提交帧覆盖）；读取过程中不再逐页 stat（页数可达数千，逐页 stat 会把读取拖慢到秒级）
+  refreshSources();
+
   const readPage = (pgno) => {
-    refreshSources();
     const cached = cache.get(pgno);
     if (cached) {
       cache.delete(pgno);
@@ -157,6 +159,7 @@ function openTraeDb({ dbPath, encKeyHex }) {
     usableSize,
     dbPath,
     readPage,
+    refresh: () => refreshSources(),
     totalPages: () => {
       refreshSources();
       return Math.floor(mainSize / pageSize);

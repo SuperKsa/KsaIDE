@@ -82,12 +82,15 @@
       if (state.activeSubmeetingId !== prev.activeSubmeetingId) {
         stream.el.classList.toggle('stream-wrap--hidden', !!state.activeSubmeetingId);
       }
-      const noProject = !state.activeProjectId;
+      const connecting = !state.coreLoaded || !state.coreLan;
+      const noProject = !connecting && !state.activeProjectId;
       noProjectEl.classList.toggle('pane-empty--visible', noProject);
       const hasActive = !!state.activeDiscussionId;
-      const loading = !noProject && (state.discussionsLoading || state.messagesLoading || (hasActive && !state.messages[state.activeDiscussionId]));
+      const loading = connecting || (!noProject && (state.discussionsLoading || state.messagesLoading || (hasActive && !state.messages[state.activeDiscussionId])));
+      const loadingTextEl = loadingEl.querySelector('.loading-text');
+      if (loadingTextEl) loadingTextEl.textContent = connecting ? '正在连接内核…' : '正在加载对话…';
       loadingEl.classList.toggle('pane-loading--visible', !!loading);
-      discussionTabs.el.classList.toggle('discussion-tabs--disabled', noProject);
+      discussionTabs.el.classList.toggle('discussion-tabs--disabled', noProject || connecting);
       prev = state;
     });
 

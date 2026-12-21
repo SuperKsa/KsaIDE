@@ -234,6 +234,24 @@
       if (store.get().activeFileId === (path || store.get().activeFileId)) store.set({ fileLoading: false });
     },
 
+    // 懒加载目录：拉取单层子项并挂到对应树节点（大仓库只按需展开，不再启动时递归建树阻塞内核）
+    loadFolder(dir) {
+      const lan = lanUrl();
+      const requestProjectId = store.get().projectId;
+      if (!lan || !requestProjectId) return Promise.resolve();
+      return json(`${lan}/api/files?path=${encodeURIComponent(dir)}`)
+        .then((data) => {
+          if (store.get().projectId !== requestProjectId) return;
+          const attach = (list) => list.map((node) => {
+            if (node.id === dir) return { ...node, children: data.children || [] };
+            if (node.children) return { ...node, children: attach(node.children) };
+            return node;
+          });
+          store.set({ tree: attach(store.get().tree) });
+        })
+        .catch(logError);
+    },
+
     openFile(path, title) {
       const state = store.get();
       if (!path) return Promise.resolve();

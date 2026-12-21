@@ -764,8 +764,9 @@
     },
 
     // core 事件总入口：维护地址 + 按事件类型增量拉取/合并（REST 为真值）
+    // renderer 自身请求优先用本机回环 local（127.0.0.1），避免系统代理/Clash TUN 把局域网地址劫持成空响应
     handleCoreEvent(payload) {
-      actions.setCoreLan(payload.lan);
+      actions.setCoreLan(payload.local || payload.lan);
       const state = store.get();
       if (payload.event === 'taskCreated') {
         syncTasks(payload.data.id);

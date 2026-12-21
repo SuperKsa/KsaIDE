@@ -118,6 +118,7 @@
       },
       onAction: menuAction,
       onExpandChange: () => updateToggleButton(),
+      onLoadChildren: (node) => actions.loadFolder(node.id),
     });
     treeHost.appendChild(fileTree.el);
 

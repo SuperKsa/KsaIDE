@@ -11,6 +11,9 @@ let allowClose = false; // 关闭闸：false 时拦截 close 并请渲染层弹�
 // core 已送达但 renderer 可能尚未加载的消息缓存，renderer 就绪后补发
 const deliveredCoreMessages = new Map();
 
+// 渲染层只访问本机/局域网 core：禁用 Chromium 系统代理，避免 Clash TUN 等代理把本地请求劫持成空响应
+app.commandLine.appendSwitch('no-proxy-server');
+
 function createMainWindow() {
   mainWindow = new BrowserWindow({
     width: 1280,

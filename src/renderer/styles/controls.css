@@ -43,6 +43,18 @@
 .discussion-tabs--disabled { opacity: 0.45; pointer-events: none; }
 
 /* —— 左列宽度与拖拽条 —— */
+.pane-right { position: relative; }
+.core-connecting {
+  display: none;
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: var(--color-app);
+}
+.core-connecting--visible { display: flex; }
 :root { --pane-left-width: 420px; }
 .pane-left { width: var(--pane-left-width, 420px); flex: none; }
 .resizer--left { width: 4px; margin: 0 -2px; cursor: col-resize; background: var(--color-border); position: relative; z-index: 6; }
@@ -59,11 +71,14 @@ body.is-resizing { cursor: col-resize; user-select: none; }
   align-items: stretch;
   overflow: hidden;
   border-right: 1px solid var(--color-border);
-  -webkit-app-region: no-drag;
+  -webkit-app-region: drag;
 }
 .titlebar-left .solo-tabrow { flex: 1; min-width: 0; }
+.titlebar-left .solo-tab,
+.titlebar-left .solo-tab-create { -webkit-app-region: no-drag; }
 .titlebar-right { flex: 1; min-width: 0; display: flex; align-items: stretch; height: 100%; }
-.right-main-tabs { flex: none; -webkit-app-region: no-drag; }
+.right-main-tabs { flex: none; -webkit-app-region: drag; }
+.right-main-tabs .solo-tab { -webkit-app-region: no-drag; }
 .titlebar-drag-fill { flex: 1; min-width: 24px; height: 100%; -webkit-app-region: drag; }
 .titlebar .window-controls { margin-left: 0; flex: none; }
 .titlebar .solo-tabrow--title { background: transparent; border-bottom: none; }
@@ -109,6 +124,8 @@ body.is-resizing { cursor: col-resize; user-select: none; }
 }
 .solo-tabrow { user-select: none; }
 .solo-tabrow--title { min-height: 30px; }
+/* 纵向 TAB 行（终端右侧 / 设置页左导航共用）：必须纵向排布，否则会横向溢出重叠 */
+.solo-tabrow--vertical { flex-direction: column; align-items: stretch; }
 
 /* 侧栏 TAB（下划线变体） */
 .sidebar-tabs { padding: 0; height: 30px; }
@@ -168,7 +185,7 @@ body.is-resizing { cursor: col-resize; user-select: none; }
 .solo-tabrow--vertical .solo-tab-create { width: 100%; height: 24px; border-right: none; border-bottom: 1px solid var(--color-border); }
 
 /* 设置页垂直导航 TAB */
-.settings-nav-tabs.solo-tabrow--vertical { width: 100%; border-left: none; background: transparent; overflow: visible; }
+.settings-nav-tabs.solo-tabrow--vertical { flex-direction: column; width: 100%; border-left: none; background: transparent; overflow: visible; }
 .settings-nav-tabs .solo-tab { height: 32px; border-bottom: none; border-radius: 5px; margin: 1px 0; padding: 0 10px; gap: 8px; }
 .settings-nav-tabs .solo-tab--active { background: #2a2a2f; box-shadow: none; color: #f0f0f2; }
 

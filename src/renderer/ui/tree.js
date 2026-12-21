@@ -4,20 +4,28 @@
   const ui = window.soloUi;
 
   // nodes 元素结构：{ id, label, kind:'folder'|'file', expanded, children }
+  // children 省略表示尚未懒加载：展开时调用 onLoadChildren(node) 拉取该层子项
   // menuActions 元素结构：{ id, label, danger, disabled:boolean|fn(node), separator }
-  ui.createTree = ({ nodes: initialNodes = [], className = '', onSelect = null, onAction = null, menuActions = [], onExpandChange = null } = {}) => {
+  ui.createTree = ({ nodes: initialNodes = [], className = '', onSelect = null, onAction = null, menuActions = [], onExpandChange = null, onLoadChildren = null } = {}) => {
     const el = ui.el('div', `solo-tree ${className}`.trim());
     let nodes = initialNodes;
     let selectedId = null;
     let initialized = false;
+    let expandAllMode = false;
     const expandedIds = new Set();
+    const pendingLoads = new Set();
 
     const walkFolders = (list, visit) => {
-      list.forEach((node) => {
+      (list || []).forEach((node) => {
         if (node.kind !== 'folder') return;
         visit(node);
         if (node.children) walkFolders(node.children, visit);
       });
+    };
+    const findNode = (id) => {
+      let found = null;
+      walkFolders(nodes, (node) => { if (node.id === id) found = node; });
+      return found;
     };
 
     const applyInitialExpanded = () => {
@@ -30,9 +38,31 @@
       if (onExpandChange) onExpandChange({ hasExpanded: expandedIds.size > 0, expandedIds: [...expandedIds] });
     };
 
+    // 懒加载：仅请求尚未加载子项的展开目录（同一 id 防重入）
+    const requestLoad = (node) => {
+      if (!onLoadChildren || !node || node.kind !== 'folder' || node.children !== undefined || pendingLoads.has(node.id)) return;
+      pendingLoads.add(node.id);
+      Promise.resolve(onLoadChildren(node))
+        .catch(() => {})
+        .then(() => {
+          pendingLoads.delete(node.id);
+          render();
+        });
+    };
+    const loadExpandedMissing = () => {
+      walkFolders(nodes, (node) => {
+        if (expandedIds.has(node.id) && node.children === undefined) requestLoad(node);
+      });
+    };
+
     const toggleExpand = (id) => {
-      if (expandedIds.has(id)) expandedIds.delete(id);
-      else expandedIds.add(id);
+      expandAllMode = false;
+      if (expandedIds.has(id)) {
+        expandedIds.delete(id);
+      } else {
+        expandedIds.add(id);
+        requestLoad(findNode(id));
+      }
       render();
       notifyExpand();
     };
@@ -93,18 +123,29 @@
           });
           el.appendChild(rowEl);
 
-          if (isFolder && expandedNow && node.children) renderLevel(node.children, depth + 1);
+          if (isFolder && expandedNow) {
+            if (node.children) renderLevel(node.children, depth + 1);
+            else {
+              const loadingRow = ui.el('div', 'solo-tree-row solo-tree-row--loading');
+              loadingRow.style.paddingLeft = `${4 + (depth + 1) * 14}px`;
+              loadingRow.appendChild(ui.el('span', 'solo-tree-label', '加载中…'));
+              el.appendChild(loadingRow);
+            }
+          }
         });
       };
       renderLevel(nodes, 0);
     };
 
     const expandAll = () => {
+      expandAllMode = true;
       walkFolders(nodes, (node) => expandedIds.add(node.id));
       render();
+      loadExpandedMissing();
       notifyExpand();
     };
     const collapseAll = () => {
+      expandAllMode = false;
       expandedIds.clear();
       render();
       notifyExpand();
@@ -120,7 +161,9 @@
           initialized = true;
           applyInitialExpanded();
         }
+        if (expandAllMode) walkFolders(nodes, (node) => expandedIds.add(node.id));
         render();
+        loadExpandedMissing();
         notifyExpand();
       },
       expandAll,

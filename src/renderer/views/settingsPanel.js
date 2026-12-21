@@ -266,7 +266,11 @@
           statusEl.textContent = '保存中…';
           statusEl.className = 'model-status';
           actions.saveModel(payload)
-            .then(() => closeModelDialog())
+            .then(() => {
+              // 只关保存发起时的那张弹层：保存回执期间若又打开了编辑弹层，不能误关新弹层
+              overlay.remove();
+              if (dialogEl === overlay) dialogEl = null;
+            })
             .catch((error) => {
               statusEl.textContent = error.message || '保存失败';
               statusEl.className = 'model-status model-status--fail';
