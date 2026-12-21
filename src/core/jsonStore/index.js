@@ -1,0 +1,66 @@
+// 自研 JSON 存储：内存态为真值，启动时从 solo-studio/data/store.json 加载，改动即原子落盘
+// 对外只暴露 get/set/insert/update/remove/query 六个回调式出入函数，调用方不接触文件
+// 所有回调同步回传（内存 + 同步落盘），上层状态机可以顺序书写、非法迁移可同步抛错
+const fs = require('node:fs');
+const path = require('node:path');
+
+function createJsonStore() {
+  const dataDir = path.join(__dirname, '..', '..', '..', 'data'); // → solo-studio/data/（已 gitignore）
+  const filePath = path.join(dataDir, 'store.json');
+  const clone = (value) => JSON.parse(JSON.stringify(value));
+
+  let state = load();
+
+  function load() {
+    // 首启无文件即空仓；文件存在则信任其内容（原子写保证不会写一半）
+    if (!fs.existsSync(filePath)) return { meta: {}, tasks: [], sessions: [], subtasks: [], agents: [] };
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  }
+
+  // 原子写：先写临时文件再 rename，进程中途被杀也不会留下损坏的 store.json
+  function persist() {
+    fs.mkdirSync(dataDir, { recursive: true });
+    const tmpPath = `${filePath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2));
+    fs.renameSync(tmpPath, filePath);
+  }
+
+  // get/set 读写 meta 键值区（种子标记等小数据）；insert 及以下操作集合
+  function get(key, cb) {
+    return cb(state.meta[key]);
+  }
+
+  function set(key, value, cb) {
+    state.meta[key] = value;
+    persist();
+    return cb(value);
+  }
+
+  function insert(collection, item, cb) {
+    state[collection].push(clone(item));
+    persist();
+    return cb(clone(item));
+  }
+
+  function update(collection, id, patch, cb) {
+    const target = state[collection].find((item) => item.id === id);
+    Object.assign(target, patch);
+    persist();
+    return cb(clone(target));
+  }
+
+  function remove(collection, id, cb) {
+    state[collection] = state[collection].filter((item) => item.id !== id);
+    persist();
+    return cb(id);
+  }
+
+  function query(collection, predicate, cb) {
+    const match = predicate || (() => true); // 不传谓词即取全量
+    return cb(state[collection].filter(match).map(clone));
+  }
+
+  return { get, set, insert, update, remove, query };
+}
+
+module.exports = { createJsonStore };

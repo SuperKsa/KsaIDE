@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>Solo Studio</title>
+  <link rel="stylesheet" href="styles/theme.css" />
+  <link rel="stylesheet" href="styles/layout.css" />
+</head>
+<body>
+  <div id="app"></div>
+
+  <!-- 自研控件库（顺序：工具 → 图标 → 控件 → 状态 → 视图） -->
+  <script src="ui/dom.js"></script>
+  <script src="ui/icons.js"></script>
+  <script src="ui/tooltip.js"></script>
+  <script src="ui/button.js"></script>
+  <script src="ui/iconButton.js"></script>
+  <script src="ui/tabRow.js"></script>
+  <script src="ui/panel.js"></script>
+  <script src="ui/list.js"></script>
+  <script src="ui/tree.js"></script>
+  <script src="ui/modal.js"></script>
+  <script src="ui/statusBar.js"></script>
+
+  <!-- 状态仓（回调订阅） -->
+  <script src="stores/store.js"></script>
+  <script src="stores/appStore.js"></script>
+
+  <!-- 布局视图 -->
+  <script src="views/titleBar.js"></script>
+  <script src="views/taskStatusRow.js"></script>
+  <script src="views/sendBox.js"></script>
+  <script src="views/leftPane.js"></script>
+  <script src="views/rightPane.js"></script>
+  <script src="views/app.js"></script>
+</body>
+</html>

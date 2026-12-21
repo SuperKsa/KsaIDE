@@ -1,0 +1,384 @@
+/* SoloStudio 主题：暗色高密度（§6.1 视觉基准）——近黑背景、细边框灰阶、单一绿色强调色 */
+
+:root {
+  --font-base: 12px;
+  --color-app: #171719;
+  --color-panel: #1e1e20;
+  --color-header: #232326;
+  --color-header-2: #1a1a1c;
+  --color-border: #2c2c30;
+  --color-border-strong: #3b3b40;
+  --color-text: #d8d8da;
+  --color-text-soft: #b6b6ba;
+  --color-text-dim: #85858b;
+  --color-hover: #26262a;
+  --color-active: #22302a;
+  --color-accent: #2fbf6f; /* 单一品牌强调色：绿 */
+  --color-accent-border: #2a7d4e;
+  --color-danger: #e05c4b;
+  --color-ok: #3ecf74;
+  --radius: 2px;
+  --radius-lg: 3px;
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  font: var(--font-base)/1.45 "Segoe UI", "Microsoft YaHei", sans-serif;
+  color: var(--color-text);
+  background: var(--color-app);
+  overflow: hidden;
+  user-select: none;
+}
+button { font: inherit; color: inherit; background: none; border: none; cursor: pointer; }
+textarea { font: inherit; color: inherit; }
+select { font: inherit; color: inherit; }
+
+/* 紧凑滚动条 */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: #3a3a40;
+  background-clip: padding-box;
+  border: 2px solid transparent;
+  border-radius: 5px;
+}
+::-webkit-scrollbar-thumb:hover { background: #4a4a52; background-clip: padding-box; }
+
+.solo-icon { display: inline-flex; align-items: center; justify-content: center; line-height: 0; }
+.solo-slot-text { white-space: nowrap; }
+
+/* —— 按钮 —— */
+.solo-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 10px;
+  font-size: 12px;
+  color: var(--color-text);
+  background: #26262a;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius);
+  white-space: nowrap;
+}
+.solo-btn:hover { background: #2e2e33; border-color: #4c4c54; }
+.solo-btn:active { background: #232327; }
+.solo-btn--primary { background: #1f9d55; border-color: #1a8549; color: #fff; }
+.solo-btn--primary:hover { background: #23ad5f; border-color: #1a8549; }
+.solo-btn--danger { background: #b8483a; border-color: #9c3b2f; color: #fff; }
+.solo-btn--danger:hover { background: #c85444; border-color: #9c3b2f; }
+
+/* —— 图标按钮 —— */
+.solo-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  color: var(--color-text-dim);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+}
+.solo-icon-btn:hover { background: var(--color-hover); border-color: var(--color-border); color: var(--color-text); }
+.solo-icon-btn--active { background: var(--color-active); border-color: var(--color-accent-border); color: var(--color-accent); }
+
+/* —— 标签行 —— */
+.solo-tabrow {
+  display: flex;
+  align-items: stretch;
+  min-height: 25px;
+  background: var(--color-header-2);
+  border-bottom: 1px solid var(--color-border);
+  overflow: hidden;
+}
+.solo-tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--color-text-dim);
+  background: var(--color-header-2);
+  border-right: 1px solid var(--color-border);
+  white-space: nowrap;
+  cursor: default;
+}
+.solo-tab:hover { background: var(--color-hover); color: var(--color-text); }
+.solo-tab--active { background: var(--color-panel); color: var(--color-text); }
+/* 激活标签顶部一道细强调线，贴合内容区 */
+.solo-tab--active::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--color-accent);
+}
+.solo-tab-title { overflow: hidden; text-overflow: ellipsis; max-width: 150px; }
+.solo-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 2px;
+  color: var(--color-text-dim);
+  visibility: hidden;
+}
+.solo-tab:hover .solo-tab-close,
+.solo-tab--active .solo-tab-close { visibility: visible; }
+.solo-tab-close:hover { background: #33333a; color: var(--color-danger); }
+.solo-tab-create {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  color: var(--color-text-dim);
+  border-right: 1px solid var(--color-border);
+}
+.solo-tab-create:hover { background: var(--color-hover); color: var(--color-accent); }
+
+/* —— 面板 —— */
+.solo-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--color-panel);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+}
+.solo-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 22px;
+  padding: 0 6px;
+  font-size: 11px;
+  color: var(--color-text-dim);
+  background: var(--color-header);
+  border-bottom: 1px solid var(--color-border);
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+}
+.solo-panel-tools { display: flex; align-items: center; gap: 4px; }
+.solo-panel-body { flex: 1; min-height: 0; overflow: auto; }
+
+/* —— 消息活动流：动作行 + 内容块 + 弱边框分隔，无大卡片（§6.1）—— */
+.solo-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 4px 0;
+  background: var(--color-panel);
+}
+.solo-card {
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid #26262a;
+  border-radius: 0;
+}
+.solo-card:hover { background: #212124; }
+.solo-card--selected { background: #1d2a22; border-bottom-color: var(--color-accent-border); }
+.solo-card-head { display: flex; align-items: center; gap: 4px; padding: 6px 8px 2px; }
+.solo-card-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 2px;
+  color: var(--color-text-dim);
+}
+.solo-card-toggle:hover { background: var(--color-hover); color: var(--color-accent); }
+.solo-card-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.solo-card-meta { padding: 0 8px 2px 24px; font-size: 11px; color: var(--color-text-dim); }
+.solo-card-body { padding: 2px 8px 8px 24px; font-size: 12px; color: var(--color-text-soft); }
+.solo-card--collapsed .solo-card-body { display: none; }
+.msg-body { user-select: text; }
+/* 内容块：agent / 子会议 / core 活动条目做成弱边框小块，用户消息保持纯文本 */
+.msg-body--agent,
+.msg-body--submeeting {
+  padding: 6px 8px;
+  background: #19191b;
+  border: 1px solid #26262a;
+  border-left: 2px solid var(--color-accent-border);
+  border-radius: var(--radius-lg);
+}
+.msg-body--activity { color: var(--color-text-dim); }
+.msg-body--activity::before { content: '● '; color: var(--color-accent); font-size: 8px; vertical-align: 1px; }
+
+/* —— 状态徽标（小矩形，非大圆角胶囊） —— */
+.solo-badge {
+  flex: none;
+  font-size: 10px;
+  line-height: 1;
+  padding: 2px 4px;
+  border: 1px solid;
+  border-radius: 2px;
+}
+.solo-badge--ok { color: #4ade80; border-color: #1e5e38; background: #15251c; }
+.solo-badge--info { color: #9aa0a6; border-color: #3a3a40; background: #232327; }
+.solo-badge--warn { color: #d9a441; border-color: #5c4a20; background: #2a2417; }
+
+/* —— 文件树 —— */
+.solo-tree {
+  flex: none;
+  width: 200px;
+  overflow: auto;
+  padding: 4px 0;
+  background: var(--color-panel);
+  border-right: 1px solid var(--color-border);
+}
+.solo-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding-right: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: default;
+}
+.solo-tree-row:hover { background: var(--color-hover); }
+.solo-tree-row--selected { background: var(--color-active); }
+.solo-tree-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 12px;
+  color: var(--color-text-dim);
+}
+.solo-tree-label { overflow: hidden; text-overflow: ellipsis; }
+
+/* —— 右键菜单 —— */
+.solo-menu {
+  position: fixed;
+  z-index: 1000;
+  min-width: 120px;
+  padding: 2px;
+  background: #232326;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: 2px 3px 8px rgba(0, 0, 0, 0.55);
+}
+.solo-menu-item {
+  padding: 4px 10px;
+  font-size: 12px;
+  border-radius: 2px;
+  white-space: nowrap;
+}
+.solo-menu-item:hover { background: var(--color-active); }
+.solo-menu-item--danger { color: var(--color-danger); }
+
+/* —— 模态框 —— */
+.solo-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.55);
+}
+.solo-modal {
+  background: var(--color-panel);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.6);
+}
+.solo-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--color-header);
+  border-bottom: 1px solid var(--color-border);
+}
+.solo-modal-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 2px;
+  color: var(--color-text-dim);
+}
+.solo-modal-close:hover { background: #33333a; color: var(--color-danger); }
+.solo-modal-body { padding: 10px; font-size: 12px; max-height: 420px; overflow: auto; user-select: text; }
+.solo-modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--color-header);
+  border-top: 1px solid var(--color-border);
+}
+
+/* —— tooltip（暗色提示条） —— */
+.solo-tooltip {
+  position: fixed;
+  z-index: 3000;
+  display: none;
+  max-width: 260px;
+  padding: 2px 6px;
+  font-size: 11px;
+  color: #e8e8ea;
+  background: #2c2c30;
+  border: 1px solid #44444a;
+  border-radius: 2px;
+  box-shadow: 1px 2px 4px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+}
+
+/* —— 状态栏基类 —— */
+.solo-statusbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 24px;
+  padding: 0 6px;
+  font-size: 12px;
+  color: var(--color-text-soft);
+  background: var(--color-header);
+  border-top: 1px solid var(--color-border);
+  border-bottom: 1px solid var(--color-border);
+}
+.solo-statusbar-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.solo-statusbar-right { display: flex; align-items: center; height: 100%; }
+.solo-statusbar-seg {
+  height: 100%;
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--color-text-soft);
+  border-left: 1px solid var(--color-border);
+}
+.solo-statusbar-seg:hover { background: var(--color-hover); color: var(--color-text); }
+.solo-statusbar-seg--active { background: var(--color-active); color: var(--color-accent); font-weight: 600; }

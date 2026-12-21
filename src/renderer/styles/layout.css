@@ -1,0 +1,279 @@
+/* 布局视图样式：标题栏 / 左列四层 / 右列上下分层（终端垂直 TAB 在左） */
+
+#app { display: flex; flex-direction: column; height: 100%; }
+
+/* —— 顶部标题栏 —— */
+.titlebar {
+  flex: none;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  padding-left: 6px;
+  background: var(--color-header);
+  border-bottom: 1px solid var(--color-border);
+  -webkit-app-region: drag;
+}
+.titlebar .solo-tabrow,
+.titlebar button,
+.core-status { -webkit-app-region: no-drag; }
+.titlebar-projects {
+  height: 26px;
+  min-height: 26px;
+  background: transparent;
+  border-bottom: none;
+}
+.core-status {
+  margin-left: 12px;
+  font-size: 11px;
+  color: var(--color-text-dim);
+  white-space: nowrap;
+}
+.core-status--ok { color: var(--color-ok); }
+.window-controls {
+  margin-left: auto;
+  display: flex;
+  height: 100%;
+  -webkit-app-region: no-drag;
+}
+.window-controls .solo-icon-btn {
+  width: 36px;
+  height: 100%;
+  border: none;
+  border-radius: 0;
+}
+.window-controls .solo-icon-btn:hover { background: #2e2e33; }
+.window-controls .window-btn--close:hover { background: #c9402f; color: #fff; }
+
+/* —— 工作区左右分栏 —— */
+.workspace { flex: 1; display: flex; min-height: 0; }
+.pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.pane-left {
+  position: relative;
+  flex: none;
+  width: 420px;
+  background: var(--color-panel);
+  border-right: 1px solid var(--color-border-strong);
+}
+.pane-right { flex: 1; background: var(--color-app); }
+
+/* —— 左列 ①讨论标题 TAB —— */
+.discussion-tabs { flex: none; }
+
+/* —— 左列 ②消息区 —— */
+.message-list { flex: 1; }
+
+/* —— 左列 ③任务状态行 + 上弹面板 —— */
+.task-status-wrap { position: relative; flex: none; }
+/* 状态行下沿的分隔线交给发送框的 border-top，避免双线 */
+.task-status-row { border-bottom: none; }
+.task-popup {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%; /* 紧贴状态行上沿，与其无缝衔接 */
+  z-index: 50;
+  display: none;
+  max-height: 230px;
+  overflow-y: auto;
+  background: var(--color-panel);
+  border: 1px solid var(--color-border);
+  border-bottom: none;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  /* 刻意不加阴影：面板与状态 TAB 栏连成一体，而非悬浮卡片 */
+}
+.task-popup--visible { display: block; }
+.task-popup-panel {
+  display: none;
+  border: none;
+  border-bottom: 1px solid var(--color-border);
+  border-radius: 0;
+}
+.task-popup-panel:last-child { border-bottom: none; }
+.task-popup-panel .solo-panel-header { border-radius: 0; }
+.task-popup-panel--active { display: flex; }
+.task-popup-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--color-border);
+}
+.task-popup-row:last-child { border-bottom: none; }
+.task-popup-row:hover { background: var(--color-hover); }
+.task-popup-primary { width: 96px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-popup-secondary { flex: 1; min-width: 0; color: var(--color-text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-popup-state { font-size: 11px; }
+.task-popup-state--ok { color: var(--color-ok); }
+.task-popup-state--idle { color: var(--color-text-dim); }
+
+/* —— 左列 ④发送框 —— */
+.send-box {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  background: var(--color-header);
+  border-top: 1px solid var(--color-border);
+}
+.send-input {
+  width: 100%;
+  height: 44px;
+  padding: 4px 6px;
+  resize: none;
+  font-size: 12px;
+  background: #1a1a1c;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  outline: none;
+}
+.send-input:focus { border-color: var(--color-accent-border); }
+.send-input::placeholder { color: var(--color-text-dim); }
+
+/* 底栏：左【状态+自动批准+Agent】右【模型+发送】紧凑三控件 */
+.send-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.send-footer-left,
+.send-footer-right { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.send-state { font-size: 11px; color: var(--color-text-dim); }
+.send-state--running { color: var(--color-danger); }
+
+.send-approve {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 6px;
+  font-size: 11px;
+  color: var(--color-text-soft);
+  background: #26262a;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius);
+  white-space: nowrap;
+}
+.send-approve:hover { background: #2e2e33; border-color: #4c4c54; }
+.send-approve-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #4a4a52;
+}
+.send-approve--on { color: var(--color-text); border-color: var(--color-accent-border); }
+.send-approve--on .send-approve-dot { background: var(--color-accent); }
+
+.send-select {
+  height: 20px;
+  padding: 0 2px;
+  font-size: 11px;
+  color: var(--color-text-soft);
+  background: #26262a;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius);
+  outline: none;
+}
+.send-select:hover { background: #2e2e33; border-color: #4c4c54; }
+
+/* —— 右列上半：文件区 —— */
+.file-section {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--color-panel);
+  border-bottom: 1px solid var(--color-border-strong);
+}
+.file-tabbar {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  background: var(--color-header-2);
+  border-bottom: 1px solid var(--color-border);
+}
+.file-tabbar .solo-tabrow { flex: 1; border-bottom: none; }
+.file-tabbar .solo-icon-btn {
+  flex: none;
+  width: 26px;
+  height: 25px;
+  border: none;
+  border-left: 1px solid var(--color-border);
+  border-radius: 0;
+}
+.file-body { flex: 1; display: flex; min-height: 0; }
+.editor-placeholder {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--color-panel);
+}
+.editor-placeholder-text {
+  padding: 6px 14px;
+  font-size: 12px;
+  color: var(--color-text-dim);
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-lg);
+}
+
+/* —— 右列下半：终端区 —— */
+.terminal-section {
+  flex: none;
+  height: 250px;
+  display: flex;
+  flex-direction: column;
+  background: var(--color-panel);
+}
+.terminal-title { flex: none; height: 22px; border-top: none; font-size: 11px; }
+.terminal-body { flex: 1; display: flex; min-height: 0; }
+.terminal-tabs {
+  flex: none;
+  width: 66px;
+  display: flex;
+  flex-direction: column;
+  background: var(--color-header-2);
+  border-right: 1px solid var(--color-border);
+}
+.vtab {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 24px;
+  padding: 0 4px 0 6px;
+  font-size: 12px;
+  color: var(--color-text-dim);
+  border-bottom: 1px solid var(--color-border);
+  cursor: default;
+}
+.vtab:hover { background: var(--color-hover); color: var(--color-text); }
+.vtab--active {
+  background: var(--color-panel);
+  color: var(--color-text);
+  border-left: 2px solid var(--color-accent);
+  padding-left: 4px;
+}
+.vtab-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vtab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 2px;
+  color: var(--color-text-dim);
+  visibility: hidden;
+}
+.vtab:hover .vtab-close,
+.vtab--active .vtab-close { visibility: visible; }
+.vtab-close:hover { background: #33333a; color: var(--color-danger); }
+.terminal-content {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  font: 12px/1.5 Consolas, "Courier New", monospace;
+  background: #141416;
+  color: #d4d4d4;
+  overflow: auto;
+  user-select: text;
+}
+.terminal-prompt { color: #9cdcfe; }
