@@ -14,6 +14,9 @@
     return dot < 0 ? null : mediaKindByExt[path.slice(dot + 1).toLowerCase()] || null;
   };
 
+  // 编辑器挂载后注册「取当前缓冲」能力：关闭脏文件时用它实现"保存并关闭"
+  let readEditorBuffer = null;
+
   const store = stores.createStore({
     lan: null,
     projectId: null,
@@ -283,11 +286,15 @@
       actions.loadFile(id);
     },
 
-    // 关闭文件：回退历史栈最近仍打开的标签，否则相邻标签；允许全部关闭（编辑区空态）
-    closeFile(id) {
+    // 关闭文件：脏文件先确认（保存并关闭 / 不保存 / 取消）；回退历史栈最近仍打开的标签，否则相邻标签
+    closeFile(id, options) {
       const state = store.get();
       const index = state.openFiles.findIndex((file) => file.id === id);
       if (index < 0) return;
+      if (!(options && options.force) && state.dirtyIds.includes(id)) {
+        actions.confirmCloseFile(id);
+        return;
+      }
       const openFiles = state.openFiles.filter((file) => file.id !== id);
       const fileContents = { ...state.fileContents };
       delete fileContents[id];
@@ -327,6 +334,40 @@
     closeActiveFile() {
       const target = store.get().activeFileId;
       if (target) actions.closeFile(target);
+    },
+
+    // 供编辑器在挂载时注册缓冲读取器（保存并关闭用）
+    bindEditorBuffer(read) {
+      readEditorBuffer = read;
+    },
+
+    // 关闭未保存文件前的确认弹窗：取消 / 不保存 / 保存并关闭
+    confirmCloseFile(id) {
+      const state = store.get();
+      const file = state.openFiles.find((item) => item.id === id);
+      if (!file) return;
+      const list = window.soloUi.el('div', 'quit-confirm-list');
+      list.appendChild(window.soloUi.el('div', 'quit-confirm-warn', `「${file.title}」有未保存的修改。`));
+      list.appendChild(window.soloUi.el('div', 'quit-confirm-hint', '关闭后这些修改将丢失。'));
+      const modal = window.soloUi.createModal({
+        title: '关闭文件',
+        content: list,
+        actions: [
+          { label: '取消' },
+          { label: '不保存', kind: 'danger', onClick: () => actions.closeFile(id, { force: true }) },
+          {
+            label: '保存并关闭',
+            kind: 'primary',
+            onClick: () => {
+              const content = readEditorBuffer ? readEditorBuffer() : null;
+              if (content === null) return actions.closeFile(id, { force: true });
+              return actions.saveFile(id, content).then(() => actions.closeFile(id, { force: true }));
+            },
+          },
+        ],
+      });
+      modal.el.classList.add('file-close-confirm');
+      modal.open();
     },
 
     // 关闭其他：保留当前项与所有固定项

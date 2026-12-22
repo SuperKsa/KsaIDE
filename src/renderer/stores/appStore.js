@@ -351,6 +351,12 @@
       }
     },
 
+    // 内核进程已退出（壳层 coreHost.exit 即时通知）：不等看门狗，立刻进错误态；点重试走 retryCore
+    markCoreExited(payload) {
+      if (store.get().coreStatus === 'timeout') return;
+      store.set({ coreStatus: 'timeout', coreExit: payload || null });
+    },
+
     // 重试探测本机内核：主进程若缓存了 coreReady 会先补发；再按 core 的候选端口直连 /api/ping 兜底
     retryCore() {
       if (store.get().coreStatus === 'connecting') return;

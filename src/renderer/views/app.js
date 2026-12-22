@@ -81,16 +81,24 @@
       title: '退出 SoloStudio',
       content,
       actions: [
-        { label: '取消' },
-        { label: dirty.length ? '仍然退出' : '退出', kind: 'danger', onClick: () => window.soloBridge.windowForceClose() },
+        { label: '取消', onClick: () => window.soloBridge.cancelAppClose() },
+        { label: dirty.length ? '仍然退出' : '退出', kind: 'danger', onClick: () => window.soloBridge.confirmAppClose() },
       ],
     });
     modal.el.classList.add('quit-confirm');
     modal.open();
   };
 
-  // 主进程 close 拦截（标题栏关闭 / 系统关闭）回发 → 复用同一确认弹窗
+  // 主进程 close 拦截（标题栏关闭 / 系统关闭）：新握手 app:beforeClose 与旧 solo/quitRequested 双订阅，
+  // showQuitConfirm 自带去重（已有 .quit-confirm 时直接返回），两条通道同时到达也只弹一个
+  window.soloBridge.onAppBeforeClose(() => showQuitConfirm());
   window.soloBridge.onQuitRequested(showQuitConfirm);
+
+  // 内核进程退出（壳层即时通知）：不用等 12s 看门狗，直接进错误态并给重试入口
+  window.soloBridge.onCoreExited((payload) => {
+    console.log('[renderer] 内核已退出', payload);
+    actions.markCoreExited(payload);
+  });
 
   // Ctrl/Cmd+W：按焦点区域关闭——编辑器/媒体预览关当前文件；终端关当前终端；其余弹退出确认
   window.addEventListener(
