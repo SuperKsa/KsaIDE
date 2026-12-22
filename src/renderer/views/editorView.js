@@ -204,6 +204,9 @@
         if (currentPath && !mediaKindFn(currentPath)) actions.saveFile(currentPath, editor.getValue());
       });
 
+      // 关闭未保存文件的「保存并关闭」取这里的最新缓冲（媒体预览没有文本缓冲，返回 null）
+      actions.bindEditorBuffer(() => (currentPath && !mediaKindFn(currentPath) ? editor.getValue() : null));
+
       // —— 中文右键菜单（替代 Monaco 默认英文菜单）——
       monacoHost.addEventListener('contextmenu', (event) => {
         event.preventDefault();

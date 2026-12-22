@@ -72,11 +72,15 @@
 .stream-empty {
   display: none;
   flex: 1;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
-  color: var(--color-text-dim);
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
 }
+.stream-empty-title { font-size: 13px; color: var(--color-text-soft); }
+.stream-empty-hint { max-width: 360px; font-size: 12px; line-height: 18px; color: var(--color-text-dim); }
 .stream-wrap--empty .message-list { display: none; }
 .stream-wrap--empty .stream-empty { display: flex; }
 
@@ -379,6 +383,7 @@ input.msg-edit-input { height: 24px; resize: none; }
 }
 .send-field--model .send-select { max-width: 118px; color: #d8d8da; }
 .send-select option { background: #232326; color: #d8d8da; }
+.send-select:disabled { color: #6f6f76; cursor: default; }
 .send-model-badge {
   flex: none;
   font-size: 12px;

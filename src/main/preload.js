@@ -29,6 +29,20 @@ contextBridge.exposeInMainWorld('soloBridge', {
   windowForceClose: () => {
     ipcRenderer.send(ipcChannels.windowForceClose);
   },
+  // 关闭前确认握手：main 拦截 close → onAppBeforeClose；渲染层用 confirm/cancel 回执
+  onAppBeforeClose: (handler) => {
+    ipcRenderer.on(ipcChannels.appBeforeClose, (_event, payload) => handler(payload));
+  },
+  confirmAppClose: () => {
+    ipcRenderer.send(ipcChannels.appCloseConfirmed);
+  },
+  cancelAppClose: () => {
+    ipcRenderer.send(ipcChannels.appCloseCanceled);
+  },
+  // 内核退出通知（崩溃/被杀）：渲染层据此显示错误态与重试入口
+  onCoreExited: (handler) => {
+    ipcRenderer.on(ipcChannels.coreExited, (_event, payload) => handler(payload));
+  },
   // 系统文件对话框（目录单选 / 文件多选）
   pickFolder: () => ipcRenderer.invoke(ipcChannels.pickFolder),
   pickFiles: () => ipcRenderer.invoke(ipcChannels.pickFiles),

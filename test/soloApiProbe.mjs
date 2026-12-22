@@ -4,6 +4,7 @@ import net from 'node:net';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // 取一个空闲端口作为探针 core 的独立监听端口（避开正在运行的应用实例占用的 7788）
 const freePort = await new Promise((resolve, reject) => {
@@ -15,7 +16,8 @@ const freePort = await new Promise((resolve, reject) => {
   });
 });
 
-const appRoot = 'D:/JOB/KsaIDE2/solo-studio';
+// 仓库根按本文件位置推导，换机器/换目录（含 Linux CI）都能直接跑
+const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solo-api-probe-'));
 // 模拟旧版 project.json（迁移默认本地项目 = solo-studio 自身）
 fs.writeFileSync(path.join(dataDir, 'project.json'), JSON.stringify({ root: appRoot }));
@@ -24,10 +26,16 @@ const extraDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solo-extra-proj-'));
 
 let passed = 0;
 let failed = 0;
+let skipped = 0;
 const check = (name, ok, detail = '') => {
   if (ok) passed += 1;
   else failed += 1;
   console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` :: ${detail}` : ''}`);
+};
+// 环境不具备（如本机未装 Trae / 密钥失效）的断言标 SKIP，不伪装成通过也不误判为回归
+const skip = (name, detail = '') => {
+  skipped += 1;
+  console.log(`SKIP ${name}${detail ? ` :: ${detail}` : ''}`);
 };
 
 const child = spawn(process.execPath, [path.join(appRoot, 'src/core/index.js')], {
@@ -82,11 +90,18 @@ try {
   const ping = await api('GET', '/api/ping');
   check('GET /api/ping', ping.status === 200 && ping.data.ok === true);
   check('ping 返回局域网地址与本机回环地址', /^http:\/\/\d+\.\d+\.\d+\.\d+:\d+$/.test(ping.data.lan || '') && !/198\.1[89]\./.test(ping.data.lan || '') && /^http:\/\/127\.0\.0\.1:\d+$/.test(ping.data.local || ''), `${ping.data.lan} | ${ping.data.local}`);
-  // 等待启动后异步加载的 Trae 会话完成（激活项目切到 Trae 工作区）
-  await waitFor(async () => {
-    const projects = await api('GET', '/api/projects');
-    return projects.data && projects.data.activeId && path.resolve(projects.data.activeId).toLowerCase() === path.resolve('d:\\JOB\\KsaIDE2').toLowerCase();
-  });
+  // Trae 数据库直读：本机没有 Trae 库（或密钥失效）时，相关断言如实标 SKIP，保证换机/CI 跑出可信结果
+  const trae = await api('GET', '/api/trae-session');
+  const traeAvailable = trae.status === 200 && !!trae.data && trae.data.recordCount > 0;
+  if (traeAvailable) {
+    // 等待启动后异步加载的 Trae 会话完成（激活项目切到 Trae 工作区）
+    await waitFor(async () => {
+      const projects = await api('GET', '/api/projects');
+      return !!projects.data && !!projects.data.activeId && projects.data.activeId === trae.data.projectRoot;
+    });
+  } else {
+    skip('Trae 数据库直读相关 5 项', `本机不可用（HTTP ${trae.status} ${(trae.data && trae.data.error) || ''}）`);
+  }
 
   // 项目：旧配置迁移 + Trae 工作区项目自动激活
   const projects = await api('GET', '/api/projects');
@@ -96,26 +111,33 @@ try {
   }
   const activeId = projects.data.activeId;
   const openIds = projects.data.openIds;
-  check('项目列表含迁移项目与 Trae 工作区项目', openIds.length >= 2 && openIds.some((id) => path.resolve(id).toLowerCase() === path.resolve(appRoot).toLowerCase()), JSON.stringify(openIds));
-  check('激活项目为 Trae 工作区', activeId === 'd:\\JOB\\KsaIDE2' || activeId.replace(/\//g, '\\') === 'd:\\JOB\\KsaIDE2', String(activeId));
+  if (traeAvailable) {
+    check('项目列表含迁移项目与 Trae 工作区项目', openIds.length >= 2 && openIds.some((id) => path.resolve(id).toLowerCase() === path.resolve(appRoot).toLowerCase()), JSON.stringify(openIds));
+    check('激活项目为 Trae 工作区', path.resolve(activeId) === path.resolve(trae.data.projectRoot), String(activeId));
+  } else {
+    check('项目列表含迁移项目（旧 project.json → 本地项目）', openIds.some((id) => path.resolve(id).toLowerCase() === path.resolve(appRoot).toLowerCase()), JSON.stringify(openIds));
+    check('无 Trae 时激活项目为迁移项目', path.resolve(activeId) === path.resolve(appRoot), String(activeId));
+  }
   check('项目实体不含 password 字段', projects.data.projects.every((item) => !('password' in item) && !('privateKeyPath' in item)));
 
-  // Trae 数据库直读
-  const trae = await api('GET', '/api/trae-session');
-  check('GET /api/trae-session 直读记录', trae.status === 200 && trae.data.recordCount >= 30 && !!trae.data.dbFile, `records=${trae.data.recordCount} db=${trae.data.dbFile}`);
-  check('Trae 会话工作区识别', trae.data.projectRoot === 'd:\\JOB\\KsaIDE2', trae.data.projectRoot);
+  if (traeAvailable) {
+    check('GET /api/trae-session 直读记录', trae.data.recordCount >= 30 && !!trae.data.dbFile, `records=${trae.data.recordCount} db=${trae.data.dbFile}`);
 
-  // 讨论按项目隔离 + 原始消息
-  const discussions = await api('GET', `/api/discussions?projectId=${encodeURIComponent(activeId)}`);
-  const traeDiscussion = discussions.data.find((item) => item.source === 'traeSession');
-  check('激活项目下存在 Trae 导入讨论', !!traeDiscussion, (discussions.data || []).map((d) => d.title).join(' | '));
-  if (traeDiscussion) {
-    const page = await api('GET', `/api/discussions/${traeDiscussion.id}/messages?limit=5000`);
-    check('Trae 讨论消息数 > 2000', page.data.total > 2000, `total=${page.data.total}`);
-    const hasReasoning = page.data.items.some((m) => m.meta && m.meta.tool === 'reasoning');
-    const hasUser = page.data.items.some((m) => m.role === 'user');
-    check('消息含用户原文与折叠思考步骤', hasUser && hasReasoning, `reasoning=${hasReasoning}`);
-    check('Trae 讨论归属激活项目', traeDiscussion.projectId === activeId);
+    // 讨论按项目隔离 + 原始消息
+    const discussions = await api('GET', `/api/discussions?projectId=${encodeURIComponent(activeId)}`);
+    const traeDiscussion = discussions.data.find((item) => item.source === 'traeSession');
+    check('激活项目下存在 Trae 导入讨论', !!traeDiscussion, (discussions.data || []).map((d) => d.title).join(' | '));
+    if (traeDiscussion) {
+      const page = await api('GET', `/api/discussions/${traeDiscussion.id}/messages?limit=5000`);
+      check('Trae 讨论消息数 > 2000', page.data.total > 2000, `total=${page.data.total}`);
+      const hasReasoning = page.data.items.some((m) => m.meta && m.meta.tool === 'reasoning');
+      const hasUser = page.data.items.some((m) => m.role === 'user');
+      check('消息含用户原文与折叠思考步骤', hasUser && hasReasoning, `reasoning=${hasReasoning}`);
+      check('Trae 讨论归属激活项目', traeDiscussion.projectId === activeId);
+    }
+  } else {
+    const own = await api('GET', `/api/discussions?projectId=${encodeURIComponent(activeId)}`);
+    check('无 Trae 时仍有默认讨论可用', own.status === 200 && own.data.length >= 1, `count=${(own.data || []).length}`);
   }
 
   // 打开并切换外部本地项目
@@ -124,13 +146,14 @@ try {
   const files = await api('GET', '/api/files');
   check('切换项目后 /api/files 根跟随', files.data.path === path.resolve(extraDir) && Array.isArray(files.data.children), files.data.path);
 
-  const created = await api('POST', '/api/file/create', { path: `${extraDir}\\hello.txt`, kind: 'file' });
+  const probeFile = path.join(extraDir, 'hello.txt');
+  const created = await api('POST', '/api/file/create', { path: probeFile, kind: 'file' });
   check('远程/本地新建文件接口', created.status === 200);
-  const written = await api('POST', '/api/file', { path: `${extraDir}\\hello.txt`, content: 'hello 世界\n' });
+  const written = await api('POST', '/api/file', { path: probeFile, content: 'hello 世界\n' });
   check('写入文件', written.status === 200 && written.data.bytes > 0);
-  const readBack = await api('GET', `/api/file?path=${encodeURIComponent(`${extraDir}\\hello.txt`)}`);
+  const readBack = await api('GET', `/api/file?path=${encodeURIComponent(probeFile)}`);
   check('读取文件原文', readBack.data.content === 'hello 世界\n', JSON.stringify(readBack.data.content));
-  const outline = await api('GET', `/api/file/outline?path=${encodeURIComponent(`${appRoot}\\src\\renderer\\views\\editorView.js`)}`);
+  const outline = await api('GET', `/api/file/outline?path=${encodeURIComponent(path.join(appRoot, 'src', 'renderer', 'views', 'editorView.js'))}`);
   check('大纲接口（含成员赋值修复后仍可用）', outline.status === 200 && outline.data.items.length > 0, `items=${outline.data.items.length}`);
 
   // 新项目讨论隔离
@@ -155,7 +178,7 @@ try {
 
   // 远程连接失败可读错误（127.0.0.1:1 拒绝连接）
   const remoteFail = await api('POST', '/api/projects/connectRemote', { host: '127.0.0.1', port: 1, user: 'nobody', authType: 'password', password: 'x', root: '.' });
-  check('远程连接失败返回可读错误（不崩）', remoteFail.status === 400 && /SSH|超时|失败|退出/.test(remoteFail.data.error), `${remoteFail.status} ${remoteFail.data.error}`);
+  check('远程连接失败返回可读错误（不崩）', remoteFail.status === 400 && /SSH|超时|失败|退出|缺少/.test(remoteFail.data.error), `${remoteFail.status} ${remoteFail.data.error}`);
 
   // 关闭其他 / 关闭到 0 个项目
   const closeOthers = await api('POST', `/api/projects/${encodeURIComponent(opened.data.activeId)}/closeOthers`, {});
@@ -174,7 +197,7 @@ try {
   setTimeout(() => {
     try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch { /* Windows 文件占用忽略 */ }
     try { fs.rmSync(extraDir, { recursive: true, force: true }); } catch { /* 忽略 */ }
-    console.log(`\n==== 汇总: pass=${passed} fail=${failed} ====`);
+    console.log(`\n==== 汇总: pass=${passed} fail=${failed} skip=${skipped} ====`);
     process.exit(failed ? 1 : 0);
   }, 300);
 }

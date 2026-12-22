@@ -20,9 +20,14 @@
 
   views.createDiscussionStream = ({ store, actions, selectors }) => {
     const el = ui.el('div', 'stream-wrap');
-    const emptyHint = ui.el('div', 'stream-empty', '暂无讨论，点击 + 新建');
+    // 空态引导：无消息时按「无项目 / 无 Trae 环境 / 普通空讨论」给不同说明
+    const emptyEl = ui.el('div', 'stream-empty');
+    const emptyTitleEl = ui.el('div', 'stream-empty-title');
+    const emptyHintEl = ui.el('div', 'stream-empty-hint');
+    const traeRetryBtn = ui.createButton({ label: '重新检测 Trae', onClick: () => actions.refreshTraeStatus() });
+    emptyEl.append(emptyTitleEl, emptyHintEl, traeRetryBtn.el);
     const listEl = ui.el('div', 'solo-list message-list');
-    el.append(listEl, emptyHint);
+    el.append(listEl, emptyEl);
 
     const collapsedGroups = new Set();
     const cards = new Map();
@@ -418,7 +423,20 @@
 
       const empty = desired.length === 0 && !state.messagesLoading && !state.discussionsLoading;
       el.classList.toggle('stream-wrap--empty', empty);
-      emptyHint.textContent = state.activeProjectId ? '暂无消息，发送第一条' : '未打开项目';
+      const noTrae = !!(state.traeStatus && state.traeStatus.available === false);
+      if (!state.activeProjectId) {
+        emptyTitleEl.textContent = '未打开项目';
+        emptyHintEl.textContent = '点击标题栏左上角 + 打开文件夹或连接远程主机';
+        traeRetryBtn.el.hidden = true;
+      } else if (noTrae) {
+        emptyTitleEl.textContent = '未检测到 Trae 环境';
+        emptyHintEl.textContent = '本机没有可读取的 Trae 数据库，暂时无法导入 Trae 会话。安装并启动 Trae CN 后点【重新检测】，或直接在下方发送第一条消息。';
+        traeRetryBtn.el.hidden = false;
+      } else {
+        emptyTitleEl.textContent = '暂无消息';
+        emptyHintEl.textContent = '在下方输入框发送第一条消息开始讨论';
+        traeRetryBtn.el.hidden = true;
+      }
     });
 
     return { el };

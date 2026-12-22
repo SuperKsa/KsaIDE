@@ -30,6 +30,17 @@ function createTerminalHost({ eventBus, defaultCwd }) {
     eventBus.publish('terminalClosed', { id: term.id });
   };
 
+  // shell 拉不起来（缺 powershell/ssh、PATH 异常）：只把该终端收口为 failed 并回显原因
+  // 终端留在池里让用户看到失败态并可关闭；不允许异常冒泡打死整个 core
+  const failTerminal = (term, error) => {
+    if (!terminals.has(term.id)) return;
+    const text = `\r\n[终端启动失败] ${error.message}\r\n`;
+    term.buffer = (term.buffer + text).slice(-replayLimit);
+    term.status = 'failed';
+    publish(term, { type: 'output', data: text });
+    publish(term, { type: 'exit', status: 'failed' });
+  };
+
   // 远程项目：ssh 交互会话；密码认证在伪终端里等 password 提示注入一次，登录后自动 cd 到项目根
   const spawnRemoteShell = (term, profile) => {
     term.cwd = `${profile.user}@${profile.host}:${profile.root}`;
@@ -53,7 +64,13 @@ function createTerminalHost({ eventBus, defaultCwd }) {
     };
 
     if (pty) {
-      const proc = pty.spawn(sshCommand, args, { name: 'xterm-256color', cols: 100, rows: 30, env: process.env });
+      let proc;
+      try {
+        proc = pty.spawn(sshCommand, args, { name: 'xterm-256color', cols: 100, rows: 30, env: process.env });
+      } catch (error) {
+        failTerminal(term, error);
+        return;
+      }
       proc.onData(handleOutput);
       proc.onExit(({ exitCode }) => finish(term, exitCode === 0 ? 'exited' : 'failed'));
       term.push = (data) => proc.write(data);
@@ -62,6 +79,7 @@ function createTerminalHost({ eventBus, defaultCwd }) {
       return;
     }
     const child = spawnPipe(sshCommand, args, { env: process.env, windowsHide: true });
+    child.on('error', (error) => failTerminal(term, error));
     child.stdout.on('data', (chunk) => handleOutput(chunk.toString()));
     child.stderr.on('data', (chunk) => handleOutput(chunk.toString()));
     child.on('exit', (code) => finish(term, code === 0 ? 'exited' : 'failed'));
@@ -77,13 +95,19 @@ function createTerminalHost({ eventBus, defaultCwd }) {
     }
     const cwd = term.cwd || defaultCwd;
     if (pty) {
-      const ptyProcess = pty.spawn('powershell.exe', ['-NoLogo'], {
-        name: 'xterm-256color',
-        cols: 100,
-        rows: 30,
-        cwd,
-        env: process.env,
-      });
+      let ptyProcess;
+      try {
+        ptyProcess = pty.spawn('powershell.exe', ['-NoLogo'], {
+          name: 'xterm-256color',
+          cols: 100,
+          rows: 30,
+          cwd,
+          env: process.env,
+        });
+      } catch (error) {
+        failTerminal(term, error);
+        return;
+      }
       ptyProcess.onData((chunk) => {
         term.buffer = (term.buffer + chunk).slice(-replayLimit);
         publish(term, { type: 'output', data: chunk });
@@ -96,6 +120,7 @@ function createTerminalHost({ eventBus, defaultCwd }) {
     }
     // 降级：管道模式，stdin/stdout 直连（resize 无效——没有 TTY，全屏 TUI 不保证可用）
     const child = spawnPipe('powershell.exe', ['-NoLogo'], { cwd, env: process.env, windowsHide: true });
+    child.on('error', (error) => failTerminal(term, error));
     const forward = (chunk) => {
       const text = chunk.toString();
       term.buffer = (term.buffer + text).slice(-replayLimit);
@@ -129,9 +154,13 @@ function createTerminalHost({ eventBus, defaultCwd }) {
         status: 'running',
         subscribers: new Set(),
         buffer: '',
+        // 默认空实现：spawn 失败时终端仍可被列出 / 关闭（不会被误调未定义方法）
+        push: () => {},
+        resize: () => {},
+        stop: () => {},
       };
+      terminals.set(term.id, term); // 先入池，spawn 期间的失败收口才能命中该终端
       spawnShell(term);
-      terminals.set(term.id, term);
       const payload = projectSnapshot(term);
       eventBus.publish('terminalCreated', payload);
       return cb(payload);
@@ -188,6 +217,8 @@ function createTerminalHost({ eventBus, defaultCwd }) {
       }
       term.subscribers.add(handler);
       if (term.buffer) handler({ type: 'output', data: term.buffer });
+      // 已失败/已结束的终端：回放完即收口，避免订阅端挂着一条永远不结束的流
+      if (term.status !== 'running') handler({ type: 'exit', status: term.status });
       return () => term.subscribers.delete(handler);
     },
   };

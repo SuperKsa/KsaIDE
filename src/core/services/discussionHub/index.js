@@ -323,8 +323,10 @@ function createDiscussionHub({ store, eventBus, getActiveProjectId = () => null 
     return own.find((item) => item.source !== 'traeSession') || own[0] || open[0];
   };
 
+  // 活动落库：没有任何讨论时（如首启 0 项目）直接跳过，活动条目只在有讨论流时才有落点
   function logSessionActivity(session, cb) {
     const target = activityTarget();
+    if (!target) return cb(null);
     const label = activityLabels[session.status] || `会话状态 ${session.status}`;
     const stored = insertMessage({ discussionId: target.id, role: 'agent', speaker: 'core', content: `${label} · 会话 ${session.id} · 目标：${session.goal}` });
     return cb(stored);
@@ -363,6 +365,7 @@ function createDiscussionHub({ store, eventBus, getActiveProjectId = () => null 
   // Agent 执行步骤完成落默认讨论消息（精修：步骤持久化展示，content 为「标题 · 细节」，meta 带步骤元信息）
   function logAgentStep(step, cb) {
     const target = activityTarget();
+    if (!target) return cb(null);
     const stored = insertMessage({
       discussionId: target.id,
       role: 'agent',

@@ -55,6 +55,38 @@
   background: var(--color-app);
 }
 .core-connecting--visible { display: flex; }
+/* 内核未就绪错误态（等待超时）：与 loading 同层覆盖，带原因与重试 */
+.core-error {
+  display: none;
+  position: absolute;
+  inset: 0;
+  z-index: 41;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: var(--color-app);
+  padding: 24px;
+  text-align: center;
+}
+.core-error--visible { display: flex; }
+.core-error-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1px solid var(--color-danger);
+  color: var(--color-danger);
+  font-size: 15px;
+  line-height: 24px;
+}
+.core-error-title { font-size: 13px; color: var(--color-text-soft); }
+.core-error-hint { max-width: 420px; font-size: 12px; line-height: 18px; color: var(--color-text-dim); }
+.pane-empty .solo-btn { margin-top: 8px; }
+/* 退出确认：未保存文件清单 */
+.quit-confirm-list { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.quit-confirm-warn { color: var(--color-danger); }
+.quit-confirm-file { color: var(--color-text-soft); word-break: break-all; }
+.quit-confirm-hint { margin-top: 4px; color: var(--color-text-dim); }
 :root { --pane-left-width: 420px; }
 .pane-left { width: var(--pane-left-width, 420px); flex: none; }
 .resizer--left { width: 4px; margin: 0 -2px; cursor: col-resize; background: var(--color-border); position: relative; z-index: 6; }

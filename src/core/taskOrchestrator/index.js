@@ -185,26 +185,9 @@ function createTaskOrchestrator({ store, eventBus }) {
   function listSessions(cb) { return cb(all('sessions')); }
   function listAgents(cb) { return cb(all('agents')); }
 
-  // 首启种子：预置 1 条演示任务（2 个子任务 + 1 个 running session，第 1 个子任务已完成以展示进度），
-  // 供 UI 并行联调；seeded 标记落盘，重启读到标记即跳过，重复启动不会二次灌入
-  function seedDemo(cb) {
-    store.get('seeded', (flag) => {
-      if (flag) return cb();
-      createTask({ title: '演示任务：本地调试环境巡检' }, (created) => {
-        startSession(created.session.id, () => {
-          createSubtask({ sessionId: created.session.id, title: '扫描项目目录结构' }, (first) => {
-            createSubtask({ sessionId: created.session.id, title: '生成依赖清单' }, () => {
-              advanceSubtask(first.id, () => store.set('seeded', true, () => cb()));
-            });
-          });
-        });
-      });
-    });
-  }
-
   return {
     createTask, createSession, startSession, pauseSession, resumeSession, stopSession, failSession,
-    createSubtask, advanceSubtask, createAgent, markTaskRunning, markTaskStopped, seedDemo,
+    createSubtask, advanceSubtask, createAgent, markTaskRunning, markTaskStopped,
     listTasks, getTask, listSessions, listAgents,
   };
 }
