@@ -52,15 +52,23 @@ cp "${out}/base.apk" "${out}/unsigned.apk"
 (cd "${out}/dex" && zip -q "${out}/unsigned.apk" classes.dex)
 
 echo "[6/6] 对齐 + 签名"
-keystore="${root}/debug.keystore"
+# 正式发布需用户自有 keystore：SOLO_KEYSTORE / SOLO_KEYSTORE_PASS / SOLO_KEY_PASS / SOLO_KEY_ALIAS
+# 未提供时退回本目录自动生成的 debug keystore（内部测试包，不可对外发布）
+keystore="${SOLO_KEYSTORE:-${root}/debug.keystore}"
+ksPass="${SOLO_KEYSTORE_PASS:-android}"
+keyPass="${SOLO_KEY_PASS:-android}"
+ksAlias="${SOLO_KEY_ALIAS:-androiddebugkey}"
 if [ ! -f "${keystore}" ]; then
-  "${javaHome}/bin/keytool" -genkeypair -keystore "${keystore}" -storepass android -keypass android \
-    -alias androiddebugkey -dname "CN=Solo Mobile, O=SoloStudio" -keyalg RSA -keysize 2048 -validity 10000 > /dev/null 2>&1
+  "${javaHome}/bin/keytool" -genkeypair -keystore "${keystore}" -storepass "${ksPass}" -keypass "${keyPass}" \
+    -alias "${ksAlias}" -dname "CN=Solo Mobile, O=SoloStudio" -keyalg RSA -keysize 2048 -validity 10000 > /dev/null 2>&1
+  echo "[签名] 未提供正式 keystore：本次为 debug 签名，仅内部测试用（正式发布需用户自有 keystore）"
 fi
 "${buildTools}/zipalign" -f 4 "${out}/unsigned.apk" "${out}/aligned.apk"
-"${buildTools}/apksigner" sign --ks "${keystore}" --ks-pass pass:android --key-pass pass:android \
+"${buildTools}/apksigner" sign --ks "${keystore}" --ks-pass "pass:${ksPass}" --key-pass "pass:${keyPass}" \
+  --ks-key-alias "${ksAlias}" \
   --out "${root}/SoloMobile.apk" "${out}/aligned.apk"
 "${buildTools}/apksigner" verify --print-certs "${root}/SoloMobile.apk" | head -5
 
 echo "APK 输出：${root}/SoloMobile.apk"
+echo "签名提示：若上面证书为 CN=Solo Mobile（debug），该包仅供内部测试；正式签名需用户 keystore"
 "${buildTools}/aapt2" dump badging "${root}/SoloMobile.apk" | head -8

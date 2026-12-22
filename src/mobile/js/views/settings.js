@@ -88,6 +88,7 @@
         h('div', { class: 'section-title' }, h('span', { text: '关于' })),
         h('div', { class: 'card' },
           kv('客户端', M.net.isNative() ? 'Android APK（原生壳 + 内置页面）' : '手机浏览器 / PWA'),
+          kv('客户端版本', M.appVersion() || '—'),
           kv('发现协议', 'solo v1 · UDP 7789 probe/announce'),
           kv('业务协议', 'HTTP + SSE · TCP 7788'),
           kv('上次连接', device.foundAt ? fmtTime(device.foundAt) : '—'),

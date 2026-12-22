@@ -202,7 +202,11 @@ public class MainActivity extends Activity {
     }
 
     @JavascriptInterface public String version() {
-      return "0.1.0";
+      try {
+        return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+      } catch (Exception error) {
+        return "";
+      }
     }
   }
 }

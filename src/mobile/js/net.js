@@ -181,4 +181,14 @@
     savedDevices, saveDevice, removeDevice, currentDevice, setCurrent,
     isNative: () => !!native(),
   };
+
+  // 客户端版本：APK 读 PackageManager 的 versionName；网页/PWA 读 index.html 的 app-version
+  M.appVersion = () => {
+    const bridge = native();
+    if (bridge && bridge.version) {
+      try { return bridge.version(); } catch { /* 桥不可用时回落页面版本 */ }
+    }
+    const meta = document.querySelector('meta[name="app-version"]');
+    return (meta && meta.content) || '';
+  };
 })();
