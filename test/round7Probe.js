@@ -60,7 +60,10 @@ const rendererScript = `(async () => {
   const as = () => app.store.get();
 
   // 等待 core 与首屏就绪（默认项目 = Trae 工作区，Trae 会话已导入）
-  await until(() => as().coreLan && as().projects.length && q('.titlebar') && as().discussions.length && as().messages[as().activeDiscussionId] && q('.message-list .ai-card'), 25000);
+  await until(() => as().coreLan && as().projects.length && q('.titlebar') && as().discussions.length && as().messages[as().activeDiscussionId] && q('.message-list .ai-card'), 60000);
+  // Trae 库重建 3900+ 条消息在高负载/慢机下可能更久：等到原始用户原文渲染（或确认本机无 Trae）再开始断言
+  await until(() => (as().traeStatus && as().traeStatus.available === false)
+    || /安装这个项目/.test((q('.message-list') || {}).innerText || ''), 90000);
   const lan = as().coreLan;
   check('core 已连接（局域网地址）', /^http:\\/\\/\\d+\\.\\d+\\.\\d+\\.\\d+:\\d+$/.test(lan || ''), JSON.stringify(lan));
 
@@ -78,7 +81,7 @@ const rendererScript = `(async () => {
   const controlsBox = q('.window-controls').getBoundingClientRect();
   check('窗口按钮固定在最右', Math.abs(controlsBox.right - window.innerWidth) <= 2, controlsBox.right + ' vs ' + window.innerWidth);
   const mainTabs = qa('.right-main-tabs .solo-tab .solo-tab-title').map((el) => el.textContent);
-  check('右侧标题栏有【编辑器、设置】', mainTabs[0] === '编辑器' && mainTabs[1] === '设置', mainTabs.join('|'));
+  check('右侧标题栏有【编辑器、任务看板、设置】', mainTabs[0] === '编辑器' && mainTabs[1] === '任务看板' && mainTabs[2] === '设置', mainTabs.join('|'));
   const projectNames = qa('.titlebar-projects .solo-tab .solo-tab-title').map((el) => el.textContent);
   check('项目 TAB 为目录名', projectNames.includes('KsaIDE2') && projectNames.includes('solo-studio'), projectNames.join('|'));
   check('窗口标题跟随当前项目名', document.title === as().activeProject.name, document.title + ' / ' + as().activeProject.name);
@@ -127,23 +130,27 @@ const rendererScript = `(async () => {
     reasoningRow.click();
   }
 
-  // 选中文字 → 浮动【添加到对话】 → 进入发送框引用样式
+  // 选中文字 → 浮动【添加到对话】 → 进入发送框引用样式（Trae 内容未就绪时跳过交互，不中断后续断言）
   const firstAiBody = q('.message-list .ai-card .ai-body');
-  const range = document.createRange();
-  range.selectNodeContents(firstAiBody.querySelector('.md-p') || firstAiBody);
-  const selection = window.getSelection();
-  selection.removeAllRanges();
-  selection.addRange(range);
-  firstAiBody.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
-  await sleep(200);
-  const floatBtn = q('.selection-float-btn');
-  check('选中文字弹出浮动【添加到对话】', !!floatBtn && q('.selection-float').style.display !== 'none', floatBtn ? floatBtn.textContent : 'none');
-  const selectedText = selection.toString();
-  if (floatBtn) floatBtn.click();
-  await sleep(200);
-  const quoteEl = q('.send-rich .send-quote');
-  check('点击后把选中文字加入输入框（引用样式）', !!quoteEl && quoteEl.dataset.text === selectedText && selectedText.length > 0, quoteEl ? quoteEl.dataset.text.slice(0, 30) : 'none');
-  if (quoteEl) quoteEl.querySelector('.send-quote-remove').click();
+  if (firstAiBody) {
+    const range = document.createRange();
+    range.selectNodeContents(firstAiBody.querySelector('.md-p') || firstAiBody);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    firstAiBody.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    await sleep(200);
+    const floatBtn = q('.selection-float-btn');
+    check('选中文字弹出浮动【添加到对话】', !!floatBtn && q('.selection-float').style.display !== 'none', floatBtn ? floatBtn.textContent : 'none');
+    const selectedText = selection.toString();
+    if (floatBtn) floatBtn.click();
+    await sleep(200);
+    const quoteEl = q('.send-rich .send-quote');
+    check('点击后把选中文字加入输入框（引用样式）', !!quoteEl && quoteEl.dataset.text === selectedText && selectedText.length > 0, quoteEl ? quoteEl.dataset.text.slice(0, 30) : 'none');
+    if (quoteEl) quoteEl.querySelector('.send-quote-remove').click();
+  } else {
+    check('选中文字弹出浮动【添加到对话】（AI 正文就绪）', false, 'ai-body 缺失，跳过选区交互');
+  }
 
   // 讨论 TAB 右键菜单 / 重命名
   const discTabs = qa('.discussion-tabs .solo-tab');
@@ -388,13 +395,15 @@ const rendererScript = `(async () => {
   const commentDoc4 = window.soloUi.commentHover.resolve(['// 跨空行注释', '', 'const k = 1;'], 3);
   check('hover 注释规则（函数/变量同行/对象属性/跨空行）', commentDoc === '函数注释' && commentDoc2 === '变量注释' && commentDoc3 === 'c1的注释' && commentDoc4 === '跨空行注释', commentDoc + ' / ' + commentDoc2 + ' / ' + commentDoc3 + ' / ' + commentDoc4);
 
-  // 编辑器选中字符 → 浮动【添加到对话 / 复制】
+  // 编辑器选中字符 → 浮动【添加到对话 / 复制】（轮询等浮条显示，避免固定延时在高负载下抖动）
   const edNow = window.soloEditor.editor;
   edNow.focus();
   edNow.setSelection(new window.monaco.Range(1, 1, 1, 10));
-  await sleep(280);
-  const editorFloat = q('.editor-float-bar');
-  check('编辑器选中字符弹出浮动【添加到对话、复制】', !!editorFloat && editorFloat.style.display !== 'none' && /添加到对话/.test(editorFloat.innerText) && /复制/.test(editorFloat.innerText), editorFloat ? editorFloat.innerText.replace(/\\n/g, '|') : 'none');
+  const editorFloat = await until(() => {
+    const bar = q('.editor-float-bar');
+    return bar && bar.style.display !== 'none' ? bar : null;
+  }, 4000);
+  check('编辑器选中字符弹出浮动【添加到对话、复制】', !!editorFloat && /添加到对话/.test(editorFloat.innerText) && /复制/.test(editorFloat.innerText), editorFloat ? editorFloat.innerText.replace(/\\n/g, '|') : 'none');
   const editorAddChat = qa('.editor-float-btn').find((btn) => btn.textContent === '添加到对话');
   if (editorAddChat) editorAddChat.click();
   await sleep(200);
@@ -529,6 +538,58 @@ const rendererScript = `(async () => {
   await until(() => as().discussions.length >= 1 && !as().discussionsLoading, 8000);
   check('对话区按项目隔离（新项目独立讨论）', as().discussions.every((d) => d.projectId === extraDir_placeholder), as().discussions.map((d) => d.title).join('|'));
 
+  // —— 第 8 轮：主卡片澄清流 + 任务看板（当前激活为临时项目，交付文档写入临时目录）——
+  check('任务状态栏旧终端弹层代码已移除且保留入口条', !q('.task-popup') && qa('.task-entrybar').length === 1, 'popups=' + qa('.task-popup').length);
+  app.actions.sendComposerMessage('我想做个休闲经营类游戏，以微信小程序为主');
+  await until(() => q('.message-list .mission-card') && as().missions.some((m) => m.status === 'clarifying'), 12000);
+  const missionCardEl = q('.message-list .mission-card');
+  check('首次需求后对话流出现唯一主卡片并进入澄清', !!missionCardEl && /需求确认中/.test(missionCardEl.innerText) && qa('.message-list .clarify-option').length >= 3, missionCardEl ? missionCardEl.innerText.slice(0, 50) : 'none');
+  // 依次回答澄清问题：非末题点选项，末题用卡片内自定义输入
+  for (let i = 0; i < 5; i += 1) {
+    const cur = as().missions[0];
+    if (!cur || cur.status !== 'clarifying') break;
+    const idx = cur.clarify.index;
+    if (idx >= cur.clarify.questions.length) break;
+    if (idx === cur.clarify.questions.length - 1) {
+      const customInput = q('.message-list .mission-card .clarify-q--current .clarify-input');
+      if (customInput) customInput.value = '探针像素休闲风';
+      const sendCustom = q('.message-list .mission-card .clarify-q--current .clarify-custom .solo-btn');
+      if (sendCustom) sendCustom.click();
+    } else {
+      const option = q('.message-list .mission-card .clarify-q--current .clarify-option');
+      if (option) option.click();
+    }
+    await sleep(650);
+  }
+  const finishedMission = await until(() => {
+    const m = as().missions[0];
+    return m && m.status === 'completed' ? m : null;
+  }, 45000);
+  check('主卡片经会议与并行子任务完成并显示总结/文件', !!finishedMission && /任务已结束/.test(q('.message-list .mission-card').innerText) && qa('.message-list .mission-file-row').length >= 2, finishedMission ? finishedMission.status + ' files=' + (finishedMission.files || []).length : 'timeout');
+  // 展开第一个子任务：固定高度滚动工作细节，内容与沟通区同源
+  const firstSubHead = q('.message-list .mission-card .mission-sub-head');
+  if (firstSubHead) firstSubHead.click();
+  await until(() => qa('.message-list .mission-sub--expanded .mission-work-row').length >= 1, 6000);
+  check('子任务展开显示可滚动工作细节', !!q('.message-list .mission-sub--expanded .mission-workfeed') && qa('.message-list .mission-sub--expanded .mission-work-row').length >= 1, 'rows=' + qa('.mission-sub--expanded .mission-work-row').length);
+  // 点主卡片标题 → 右侧任务看板详情
+  q('.message-list .mission-card .mission-head').click();
+  await sleep(350);
+  check('点主卡片标题打开右侧看板详情', as().rightMainView === 'board' && !!as().boardMissionId && !!q('.task-board-view--visible .mission-card--board'), as().rightMainView + '/' + as().boardMissionId);
+  check('看板含状态(4)与岗位(8)两组筛选', qa('.task-board-view--visible .board-filter-group--status .board-chip').length === 4 && qa('.task-board-view--visible .board-filter-group--role .board-chip').length === 8);
+  // 返回列表 → 点列表行再进详情
+  q('.task-board-view--visible .board-back-btn').click();
+  await sleep(220);
+  check('看板详情返回卡片列表且列表有卡', as().boardMissionId === null && qa('.task-board-view--visible .board-card-row').length >= 1, 'rows=' + qa('.task-board-view--visible .board-card-row').length);
+  q('.task-board-view--visible .board-card-row').click();
+  await sleep(280);
+  check('看板列表点击主卡片进入详情', !!q('.task-board-view--visible .mission-card--board'));
+  // 任务状态栏整栏点击 → 看板
+  app.actions.setRightMainView('editor');
+  await sleep(180);
+  q('.task-entrybar').click();
+  await sleep(280);
+  check('点击任务状态栏整栏打开任务看板', as().rightMainView === 'board' && !!q('.task-board-view--visible'));
+
   // 项目拖动排序：调用 actions.reorderProjects 并断言顺序持久化
   const openBefore = as().openProjectIds.slice();
   if (openBefore.length >= 2) {
@@ -592,6 +653,10 @@ app.whenReady().then(async () => {
     if (!win.isDestroyed()) win.webContents.send(ipcChannels[message.channel], message.payload);
   });
   await win.loadFile(path.join(appRoot, 'src', 'renderer', 'index.html'));
+  // 整合探针需要真实文本焦点（Monaco 选区浮条校验 hasTextFocus）：显示并聚焦窗口与渲染层
+  win.show();
+  win.focus();
+  win.webContents.focus();
 
   // 注入探针常量与辅助（路径字面量替换到渲染层脚本）
   const prepared = rendererScript

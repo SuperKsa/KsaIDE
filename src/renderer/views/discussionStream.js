@@ -357,6 +357,16 @@
         entry.widget.update(block.payload);
         return entry;
       }
+      if (block.type === 'mission') {
+        // 主卡片：widget 持久复用，每次流刷新都 update（内部节点增量更新，保输入/展开态）
+        if (!entry || entry.kind !== 'mission') {
+          const widget = views.createMissionCard({ store, actions, selectors });
+          entry = { kind: 'mission', key, el: widget.el, widget };
+          cards.set(key, entry);
+        }
+        entry.widget.update(block.payload);
+        return entry;
+      }
       const payload = block.payload;
       const fingerprint =
         block.type === 'approval'
@@ -378,10 +388,13 @@
     store.subscribe((state) => {
       const messages = selectors.currentMessages(state);
       const submeetings = selectors.currentSubmeetings(state);
+      // 主卡片只进当前讨论的流；anchorTs 让它排在最近一条相关用户指令之后（新指令到达即重锚到最新对话下）
+      const missions = state.missions.filter((mission) => mission.discussionId === state.activeDiscussionId);
       const stream = [
         ...messages.map((message) => ({ ts: message.ts, kind: 'message', payload: message })),
         ...submeetings.map((submeeting) => ({ ts: submeeting.createdAt, kind: 'submeeting', payload: submeeting })),
         ...state.approvals.map((approval) => ({ ts: approval.ts, kind: 'approval', payload: approval })),
+        ...missions.map((mission) => ({ ts: mission.anchorTs || mission.updatedAt, kind: 'mission', payload: mission })),
       ].sort((a, b) => a.ts - b.ts);
 
       // 连续步骤消息合并成组（与主列原文文本块交替），其余各成一条

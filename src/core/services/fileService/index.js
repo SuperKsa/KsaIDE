@@ -130,9 +130,15 @@ function createFileService({ eventBus }) {
   const remoteWrite = async (file, content) => {
     const base64 = Buffer.from(content, 'utf8').toString('base64');
     const chunks = base64.match(/.{1,3000}/g) || [''];
-    const lines = ['__solo_tmp=/tmp/.solo-write-$$', ': > "$__solo_tmp"'];
+    const quoted = remoteQuote(file);
+    const lines = [
+      '__solo_tmp=/tmp/.solo-write-$$',
+      // 目标父目录可能尚不存在（如 AI 交付文档 doc/solo-missions/<任务>/），先递归创建
+      `__solo_dir=$(dirname ${quoted}); mkdir -p "$__solo_dir"`,
+      ': > "$__solo_tmp"',
+    ];
     for (const chunk of chunks) lines.push(`printf '%s' '${chunk}' >> "$__solo_tmp"`);
-    lines.push(`base64 -d "$__solo_tmp" > ${remoteQuote(file)}`, 'rm -f "$__solo_tmp"');
+    lines.push(`base64 -d "$__solo_tmp" > ${quoted}`, 'rm -f "$__solo_tmp"');
     await remoteSsh.execRemote(project, lines.join('\n'), { timeout: 90000 });
   };
 
@@ -172,6 +178,8 @@ function createFileService({ eventBus }) {
       }
       return cb(
         attempt(() => {
+          // 父目录按需递归创建（AI 交付文档会写入新建的多级目录）
+          fs.mkdirSync(path.dirname(file), { recursive: true });
           fs.writeFileSync(file, content, 'utf8');
           recordSnapshot(file, content, options.source);
           return { path: file, bytes: Buffer.byteLength(content) };

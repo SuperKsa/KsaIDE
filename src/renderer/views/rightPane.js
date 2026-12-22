@@ -133,6 +133,9 @@
     // —— 设置视图（右侧顶部【设置】TAB 激活时显示，覆盖工作区）——
     const settingsPanel = views.createSettingsPanel({ store, actions, selectors: window.soloStores.appStore.selectors });
 
+    // —— 任务看板视图（右侧顶部【任务看板】TAB：主卡片列表 + 详情两级）——
+    const taskBoard = views.createTaskBoard({ store, actions, selectors: window.soloStores.appStore.selectors });
+
     const coreConnecting = ui.el('div', 'core-connecting');
     coreConnecting.append(ui.el('span', 'loading-spinner'), ui.el('span', 'loading-text', '正在连接内核…'));
 
@@ -147,7 +150,7 @@
       ui.createButton({ label: '重试连接', kind: 'primary', onClick: () => actions.retryCore() }).el
     );
 
-    el.append(workspaceEl, settingsPanel.el, coreConnecting, coreError);
+    el.append(workspaceEl, taskBoard.el, settingsPanel.el, coreConnecting, coreError);
 
     // appStore → 右列：core 地址、项目切换、右侧主视图切换
     let lastProjectKey = '__init__';
@@ -165,8 +168,11 @@
       if (state.rightMainView !== prevMainView) {
         prevMainView = state.rightMainView;
         const settingsActive = state.rightMainView === 'settings';
-        workspaceEl.classList.toggle('right-workspace--hidden', settingsActive);
+        const boardActive = state.rightMainView === 'board';
+        // 看板/设置均覆盖编辑工作区；二者互斥
+        workspaceEl.classList.toggle('right-workspace--hidden', settingsActive || boardActive);
         settingsPanel.el.classList.toggle('settings-view--visible', settingsActive);
+        taskBoard.el.classList.toggle('task-board-view--visible', boardActive);
       }
     });
 

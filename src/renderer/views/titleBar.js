@@ -179,7 +179,9 @@
     el.append(left, right);
 
     const editorTab = { id: 'editor', title: '编辑器', icon: ui.icon(ui.icons.editor, 12), closeable: false };
+    const boardTab = { id: 'board', title: '任务看板', icon: ui.icon(ui.icons.board || ui.icons.check, 12), closeable: false };
     const settingsTab = { id: 'settings', title: '设置', icon: ui.icon(ui.icons.settings, 12), closeable: true };
+    const mainTabDefs = [editorTab, boardTab, settingsTab];
 
     let prevProjectSig = '';
     let prevMainView = '';
@@ -200,7 +202,7 @@
       }
       if (state.rightMainView !== prevMainView) {
         prevMainView = state.rightMainView;
-        mainTabs.setTabs([editorTab, settingsTab], state.rightMainView);
+        mainTabs.setTabs(mainTabDefs, state.rightMainView);
       }
       // 系统任务栏/窗口标题跟随当前项目名
       const title = state.activeProject ? state.activeProject.name : 'SoloStudio';

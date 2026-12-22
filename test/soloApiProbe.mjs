@@ -72,13 +72,14 @@ const api = async (method, url, body) => {
   return { status: response.status, data };
 };
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const waitFor = async (probe, timeout = 45000) => {
   const start = Date.now();
   while (Date.now() - start < timeout) {
     try {
       if (await probe()) return true;
     } catch { /* 重试 */ }
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await sleep(200);
   }
   return false;
 };
@@ -161,6 +162,65 @@ try {
   check('新项目创建讨论归属正确', newDisc.status === 200 && newDisc.data.projectId === opened.data.activeId);
   const otherDisc = await api('GET', `/api/discussions?projectId=${encodeURIComponent(appRoot)}`);
   check('其它项目讨论列表隔离', otherDisc.data.every((item) => item.projectId === appRoot), `count=${otherDisc.data.length}`);
+
+  // —— 第 8 轮：主卡片 澄清回答 → 会议文档 → 岗位并行子任务 → 总结统计 / Fork / 取消 ——
+  // waitFor 只回布尔，取值轮询用 waitValue
+  const waitValue = async (probe, timeout = 45000) => {
+    const start = Date.now();
+    while (Date.now() - start < timeout) {
+      try {
+        const value = await probe();
+        if (value) return value;
+      } catch { /* 重试 */ }
+      await sleep(200);
+    }
+    return null;
+  };
+  const missionDisc = await api('POST', '/api/discussions', { title: '主卡片探针', projectId: opened.data.activeId });
+  check('主卡片探针讨论创建', missionDisc.status === 200 && !!missionDisc.data.id);
+  const missionDiscussionId = missionDisc.data.id;
+  const requirement = await api('POST', `/api/discussions/${missionDiscussionId}/messages`, { role: 'user', content: '我想做个休闲经营类游戏，以微信小程序为主' });
+  check('需求消息发送成功', requirement.status === 200 && requirement.data.message.role === 'user');
+  const mission = await waitValue(async () => {
+    const res = await api('GET', `/api/missions?projectId=${encodeURIComponent(opened.data.activeId)}`);
+    return Array.isArray(res.data) ? res.data[0] : null;
+  }, 8000);
+  check('首条需求生成唯一主卡片并进入需求确认', !!mission && mission.status === 'clarifying' && mission.clarify.questions.length >= 3, mission && mission.status);
+  if (mission) {
+    const missionId = mission.id;
+    // 逐个回答澄清问题（优先点选项；最后一题用自定义回答覆盖另一条输入路径）
+    for (let guard = 0; guard < 8; guard += 1) {
+      const cur = (await api('GET', `/api/missions/${missionId}`)).data;
+      if (!cur || cur.status !== 'clarifying') break;
+      const question = cur.clarify.questions[cur.clarify.index];
+      if (!question) break;
+      const useCustom = cur.clarify.index === cur.clarify.questions.length - 1;
+      const answer = useCustom ? '探针自定义：像素休闲风，先上微信小程序' : (question.options[1] ? question.options[1].reply : '探针回答');
+      const answerRes = await api('POST', `/api/missions/${missionId}/answer`, { questionId: question.id, answer, source: useCustom ? 'custom' : 'option' });
+      check('澄清回答被接受并推进', answerRes.status === 200, answerRes.data && answerRes.data.error);
+      await sleep(520);
+    }
+    const done = await waitValue(async () => {
+      const res = await api('GET', `/api/missions/${missionId}`);
+      return res.data && res.data.status === 'completed' ? res.data : null;
+    }, 45000);
+    check('主卡片经会议与并行子任务后完成', !!done, done ? `status=${done.status}` : '45s 未完成');
+    if (done) {
+      check('完成态含总结/统计/真实交付文件', !!done.summary && done.stats.fileCount >= 2 && done.files.every((file) => file.additions > 0), JSON.stringify(done.stats));
+      check('岗位子任务全部完成且带工作步骤模板', done.subtasks.length >= 4 && done.subtasks.every((sub) => sub.status === 'done' && sub.workCount >= 1), `subs=${done.subtasks.length}`);
+      const allWork = await api('GET', `/api/missions/${missionId}/work`);
+      check('工作细节与讨论消息同源（含步骤消息）', Array.isArray(allWork.data) && allWork.data.length >= done.subtasks.length * 2 && allWork.data.some((item) => item.meta && item.meta.stepKind), `work=${allWork.data.length}`);
+      const firstSub = done.subtasks[0];
+      const subWork = await api('GET', `/api/missions/${missionId}/work?subtaskId=${firstSub.id}`);
+      check('按子任务过滤工作细节', Array.isArray(subWork.data) && subWork.data.length >= 1 && subWork.data.every((item) => item.meta.missionSubtaskId === firstSub.id), `n=${subWork.data.length}`);
+      const boardList = await api('GET', `/api/missions?projectId=${encodeURIComponent(opened.data.activeId)}`);
+      check('看板列表包含该项目主卡片', boardList.data.some((item) => item.id === missionId));
+      const fork = await api('POST', `/api/missions/${missionId}/fork`, {});
+      check('Fork 生成新的澄清中主卡片', fork.status === 200 && fork.data.id !== missionId && fork.data.status === 'clarifying');
+      const cancelled = await api('POST', `/api/missions/${fork.data.id}/cancel`, {});
+      check('取消主卡片生效', cancelled.status === 200 && cancelled.data.status === 'cancelled');
+    }
+  }
 
   // 模型域：空 → 新建 → 启停 → 连通性测试（快速失败）→ 删除
   const models0 = await api('GET', '/api/models');

@@ -5,6 +5,7 @@ const { createJsonStore } = require('./jsonStore');
 const { createProjectService } = require('./services/projectService');
 const { createTaskOrchestrator } = require('./taskOrchestrator');
 const { createDiscussionHub } = require('./services/discussionHub');
+const { createMissionHub } = require('./services/missionHub');
 const { createTraeDatabase } = require('./services/traeDatabase');
 const { createTraeSessionService } = require('./services/traeSessionService');
 const { createModelService } = require('./services/modelService');
@@ -28,6 +29,8 @@ const discussionHub = createDiscussionHub({ store, eventBus, getActiveProjectId:
 
 // 域服务：全部经内核装配处接入，模块间不互引
 const fileService = createFileService({ eventBus });
+// 主卡片编排层：注入讨论室（消息/会议落库）与文件服务（会议/交付文档落真实文件）
+const missionHub = createMissionHub({ store, eventBus, discussionHub, fileService });
 const outlineService = createOutlineService({ fileService });
 const gitService = createGitService({ root: fileService.rootPath() });
 const terminalHost = createTerminalHost({ eventBus, defaultCwd: fileService.rootPath() });
@@ -49,6 +52,7 @@ const sendToMain = (payload) => { if (process.send) process.send(payload); };
 // 状态事件经现有 IPC 骨干转发给 renderer：payload.event 标事件名，附带 lan/local 维持 coreReady 通道契约
 const stateEvents = ['taskCreated', 'taskUpdated', 'sessionStateChanged', 'subtaskAdvanced',
   'discussionCreated', 'messageSent', 'messageWithdrawn', 'submeetingConvened', 'submeetingConcluded', 'submeetingUpdated',
+  'missionCreated', 'missionUpdated',
   'agentStarted', 'agentProgress', 'agentFinished', 'agentStep',
   'approvalRequested', 'approvalDecided', 'approvalAutoApproved', 'artifactRegistered', 'fileSnapshotRecorded',
   'projectChanged', 'modelChanged'];
@@ -58,6 +62,10 @@ for (const eventName of stateEvents) {
   });
 }
 
+// 用户消息驱动主卡片编排：需求澄清/会议/岗位并行/追加变更（missionHub 内部按消息类型去重）
+eventBus.subscribe('messageSent', (message) => {
+  missionHub.handleMessage(message);
+});
 // 会话状态活动条目迁入讨论室：落当前项目的默认讨论消息流
 eventBus.subscribe('sessionStateChanged', (session) => {
   discussionHub.logSessionActivity(session, () => {});
@@ -121,7 +129,7 @@ const loadTraeSession = () => {
 // 首启不预置任何演示业务数据：无项目时项目域为空，界面走空态引导；有项目时只保证默认讨论
 discussionHub.ensureProjectDiscussion(projectService.activeId(), () => {
   startLanServer(eventBus, orchestrator, {
-    fileService, outlineService, gitService, terminalHost, systemMonitor, discussionHub,
+    fileService, outlineService, gitService, terminalHost, systemMonitor, discussionHub, missionHub,
     agentRuntime, approvalHub, artifactStore, traeSessionService, modelService, projectService,
   });
   setTimeout(loadTraeSession, 150);

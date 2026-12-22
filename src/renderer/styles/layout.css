@@ -205,51 +205,7 @@ input.msg-edit-input { height: 24px; resize: none; }
 .detail-input::placeholder { color: var(--color-text-dim); }
 .detail-input:disabled { color: var(--color-text-dim); }
 
-/* —— 左列 ③任务状态行 + 上弹面板 —— */
-.task-status-wrap { position: relative; flex: none; }
-/* 状态行下沿的分隔线交给发送框的 border-top，避免双线 */
-.task-status-row { border-bottom: none; }
-.task-popup {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 100%; /* 紧贴状态行上沿，与其无缝衔接 */
-  z-index: 50;
-  display: none;
-  max-height: 230px;
-  overflow-y: auto;
-  background: var(--color-panel);
-  border: 1px solid var(--color-border);
-  border-bottom: none;
-  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
-  /* 刻意不加阴影：面板与状态 TAB 栏连成一体，而非悬浮卡片 */
-}
-.task-popup--visible { display: block; }
-.task-popup-panel {
-  display: none;
-  border: none;
-  border-bottom: 1px solid var(--color-border);
-  border-radius: 0;
-}
-.task-popup-panel:last-child { border-bottom: none; }
-.task-popup-panel .solo-panel-header { border-radius: 0; }
-.task-popup-panel--active { display: flex; }
-.task-popup-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 24px;
-  padding: 0 8px;
-  font-size: 12px;
-  border-bottom: 1px solid var(--color-border);
-}
-.task-popup-row:last-child { border-bottom: none; }
-.task-popup-row:hover { background: var(--color-hover); }
-.task-popup-primary { width: 96px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.task-popup-secondary { flex: 1; min-width: 0; color: var(--color-text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.task-popup-state { font-size: 12px; }
-.task-popup-state--ok { color: var(--color-ok); }
-.task-popup-state--idle { color: var(--color-text-dim); }
+/* —— 左列 ③任务状态栏：第 8 轮起整条为任务看板入口，样式见 mission.css 的 .task-entrybar —— */
 
 /* —— 左列 ④发送框 —— */
 /* 外框：Trae 风格圆角容器（上输入区 + 下单行底栏） */
@@ -519,65 +475,6 @@ input.msg-edit-input { height: 24px; resize: none; }
   user-select: text;
 }
 .terminal-prompt { color: #9cdcfe; }
-
-/* —— M5：上弹面板团队执行行（进度条 + 角色 + 状态徽标） —— */
-.task-popup-row--team .task-popup-secondary {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.team-bar {
-  flex: 1;
-  min-width: 40px;
-  height: 5px;
-  background: #26262a;
-  border: 1px solid var(--color-border);
-  border-radius: 3px;
-  overflow: hidden;
-}
-.team-bar-fill {
-  display: block;
-  height: 100%;
-  background: var(--color-accent);
-  transition: width 0.2s ease;
-}
-.team-role { flex: none; font-size: 12px; color: var(--color-text-dim); }
-.task-popup-state--warn { color: #d9a441; }
-.task-popup-state--danger { color: var(--color-danger); }
-
-/* 团队 TAB 底部动作区：启动 / 紧急暂停 / 恢复 / 停止 + 失败文案（如 409） */
-.team-footer {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 6px 8px;
-  background: var(--color-header);
-  border-top: 1px solid var(--color-border);
-}
-.team-actions { display: flex; gap: 6px; }
-.team-actions .solo-btn[hidden] { display: none; } /* solo-btn 自带 inline-flex，hidden 需压过 */
-.team-error { font-size: 12px; color: var(--color-danger); }
-.team-error:empty { display: none; }
-
-/* 产出物行：图标 + 标题（标题过长省略，路径走 secondary） */
-.task-popup-row--artifact .task-popup-primary {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-.task-popup-row--artifact .task-popup-primary span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* 终端行点击跳转的短暂高亮（收起上弹 → 右列终端区闪一下品牌色描边） */
-.terminal-section--flash { animation: terminalFlash 1.2s ease; }
-@keyframes terminalFlash {
-  0%, 55% { box-shadow: inset 0 0 0 2px var(--color-accent); }
-  100% { box-shadow: none; }
-}
 
 /* —— 精修：审批卡片（暗色高对比，融入消息流） —— */
 .approval-summary { color: #b9b9be; white-space: pre-wrap; word-break: break-word; }

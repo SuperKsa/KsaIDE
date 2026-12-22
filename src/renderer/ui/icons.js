@@ -55,5 +55,6 @@
     video: stroke('<rect x="1.6" y="2.8" width="6" height="6.4" rx="1"/><path d="M7.6 5.2l2.8-1.6v4.8l-2.8-1.6z"/>'),
     audio: stroke('<path d="M4.6 8.8V3l4-1v5.8"/><circle cx="3.4" cy="8.8" r="1.2"/><circle cx="7.4" cy="7.8" r="1.2"/>'),
     cloud: stroke('<path d="M3.4 9.4h5.4a1.9 1.9 0 0 0 .2-3.8A2.8 2.8 0 0 0 3.6 5 2.2 2.2 0 0 0 3.4 9.4z"/>'),
+    board: stroke('<rect x="1.5" y="2" width="9" height="8" rx="1"/><path d="M4.5 2v8M7.5 2v8"/><rect x="2.3" y="3.4" width="1.4" height="1.8" rx=".3"/><rect x="5.3" y="3.4" width="1.4" height="2.6" rx=".3"/><rect x="8.3" y="3.4" width="1.4" height="1.4" rx=".3"/>'),
   };
 })();

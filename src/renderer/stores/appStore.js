@@ -18,12 +18,17 @@
     coreStatus: 'connecting', // connecting：等待 coreReady 地址；ready：可用；timeout：等待超时（视图出错误态 + 重试）
     traeStatus: null, // 本机 Trae 数据库探测结果：{ available, dbFile, sessionTitle, recordCount } 或 { available:false, reason }
 
-    // —— core 任务/团队/审批/终端（核心既有视图沿用）——
+    // —— core 任务/Agent/会话（发送框 Agent 与停止态沿用；主卡片走 missions）——
     tasks: [],
     agents: [],
     sessions: [],
-    taskDetail: null,
     activeTaskId: null,
+
+    // —— 主卡片 / 任务看板（按当前项目隔离）——
+    missions: [],
+    boardMissionId: null, // 非 null = 看板主卡片详情页；null = 看板列表
+    boardStatusFilter: 'all', // all | clarifying | meeting | running | completed | cancelled
+    boardRoleFilter: 'all', // all | research | design | frontend | backend | modeling | algorithm | environment
 
     // —— 讨论室（按项目隔离；只装当前项目）——
     discussions: [],
@@ -45,17 +50,12 @@
 
     // —— 布局与右列视图 ——
     leftWidth: Number(localStorage.getItem('solo.leftWidth')) || 420,
-    rightMainView: 'editor', // 右侧顶部【编辑器 | 设置】
+    rightMainView: 'editor', // 右侧顶部【编辑器 | 任务看板 | 设置】
     settingsSection: 'models', // 设置页左导航：models | editor
     settingsModelDialogTick: 0, // 递增一次 = 请求设置页打开“添加模型”弹层
 
-    // —— 上弹面板 / 审批 / 产出物 ——
-    subtasks: {},
-    teamState: null,
-    artifacts: [],
-    terminals: [],
+    // —— 审批（对话流内审批卡片仍在使用）——
     approvals: [],
-    teamError: '',
   });
 
   const moveItem = (list, from, to) => {
@@ -106,26 +106,6 @@
     return pool.reduce((latest, task) => (task.updatedAt > latest.updatedAt ? task : latest)).id;
   };
 
-  const syncTaskDetail = (taskId) => {
-    if (!taskId || !store.get().coreLan) {
-      store.set({ taskDetail: null });
-      return;
-    }
-    getJson(`/api/tasks/${taskId}`).then((detail) => store.set({ taskDetail: detail }));
-  };
-
-  const syncTeam = (taskId) => {
-    if (!taskId || !store.get().coreLan) return;
-    getJson(`/api/tasks/${taskId}/agents`).then((team) => store.set({ teamState: team }));
-  };
-  const syncArtifacts = (taskId) => {
-    if (!taskId || !store.get().coreLan || !taskId) return;
-    getJson(`/api/artifacts?taskId=${taskId}`).then((list) => store.set({ artifacts: list }));
-  };
-  const syncTerminals = () => {
-    if (!store.get().coreLan) return;
-    getJson('/api/terminals').then((list) => store.set({ terminals: list }));
-  };
   const syncApprovals = () => {
     if (!store.get().coreLan) return;
     getJson('/api/approvals').then((list) => store.set({ approvals: list }));
@@ -134,29 +114,36 @@
     if (!store.get().coreLan) return Promise.resolve();
     return getJson('/api/agents').then((list) => store.set({ agents: list }));
   };
+  // 旧任务域仍供发送框会话态使用；主卡片/看板真值走 syncMissions
   const syncTasks = (preferredId = null) => {
     if (!store.get().coreLan) return;
     getJson('/api/tasks').then((tasks) => {
       const activeTaskId = pickActiveTask(tasks, preferredId || store.get().activeTaskId);
       store.set({ tasks, activeTaskId });
-      syncTaskDetail(activeTaskId);
-      syncTeam(activeTaskId);
-      syncArtifacts(activeTaskId);
     });
   };
 
-  // 子任务并入按任务分组的 map（runTeam plan 来源）
-  const mergeSubtask = (subtask) => {
+  // —— 主卡片：按当前项目拉取看板列表（事件只触发增量回读）——
+  let missionsSeq = 0;
+  const syncMissions = () => {
     const state = store.get();
-    const list = (state.subtasks[subtask.taskId] || []).filter((item) => item.id !== subtask.id);
-    store.set({ subtasks: { ...state.subtasks, [subtask.taskId]: [...list, subtask] } });
+    const projectId = state.activeProjectId;
+    if (!state.coreLan || !projectId) {
+      store.set({ missions: [] });
+      return Promise.resolve();
+    }
+    const seq = ++missionsSeq;
+    return getJson(`/api/missions?projectId=${encodeURIComponent(projectId)}`).then((list) => {
+      if (seq !== missionsSeq || store.get().activeProjectId !== projectId) return; // 切项目迟到响应丢弃
+      store.set({ missions: Array.isArray(list) ? list : [] });
+    });
   };
 
-  const backfillSubtasks = () => {
-    if (!store.get().coreLan) return;
-    getJson('/api/events?limit=200').then((events) => {
-      events.filter((item) => item.event === 'subtaskAdvanced').forEach((item) => mergeSubtask(item.data));
-    });
+  // 拉取某张主卡片的工作细节（子任务展开区使用，与沟通区消息同源）
+  const fetchMissionWork = (missionId, subtaskId = null) => {
+    if (!store.get().coreLan || !missionId) return Promise.resolve([]);
+    const query = subtaskId ? `?subtaskId=${encodeURIComponent(subtaskId)}` : '';
+    return getJson(`/api/missions/${missionId}/work${query}`).then((list) => (Array.isArray(list) ? list : []));
   };
 
   const mergeSession = (session) => {
@@ -321,6 +308,23 @@
     activeSubmeeting: (state) => (state.submeetings[state.activeDiscussionId] || []).find((item) => item.id === state.activeSubmeetingId) || null,
     enabledModels: (state) => state.models.filter((model) => model.enabled !== false),
     selectedModelInfo: (state) => state.models.find((model) => model.id === state.selectedModel) || null,
+    // 看板详情当前主卡片
+    boardMission: (state) => state.missions.find((mission) => mission.id === state.boardMissionId) || null,
+    // 任务状态栏对应的主卡片：活跃态优先，否则取最近一张（列表已按锚点倒序）
+    currentMission: (state) =>
+      state.missions.find((mission) => ['clarifying', 'meeting', 'running'].includes(mission.status))
+      || state.missions[0]
+      || null,
+    // 看板列表：状态 + 岗位双筛选（“进行中”聚合澄清/会议/执行三个活跃状态）
+    boardMissions: (state) => state.missions.filter((mission) => {
+      const statusOk = state.boardStatusFilter === 'all'
+        || (state.boardStatusFilter === 'active' && ['clarifying', 'meeting', 'running'].includes(mission.status))
+        || mission.status === state.boardStatusFilter;
+      const roleOk = state.boardRoleFilter === 'all'
+        || (mission.roles || []).some((role) => role.code === state.boardRoleFilter)
+        || (mission.subtasks || []).some((subtask) => subtask.role === state.boardRoleFilter);
+      return statusOk && roleOk;
+    }),
   };
 
   let composerSeq = 0;
@@ -386,12 +390,8 @@
     loadCore() {
       Promise.all([getJson('/api/tasks'), getJson('/api/agents'), getJson('/api/sessions')]).then(([tasks, agents, sessions]) => {
         actions.applySnapshot({ tasks, agents, sessions });
-        syncTeam(store.get().activeTaskId);
-        syncArtifacts(store.get().activeTaskId);
       }).catch(logError);
       syncApprovals();
-      syncTerminals();
-      backfillSubtasks();
       getJson('/api/approvals/auto').then((flag) => store.set({ autoApprove: flag.enabled })).catch(logError);
       syncModels().catch(logError);
       actions.refreshTraeStatus();
@@ -406,11 +406,10 @@
     applySnapshot({ tasks, agents, sessions }) {
       const activeTaskId = pickActiveTask(tasks, store.get().activeTaskId);
       store.set({ tasks, agents, sessions, activeTaskId });
-      syncTaskDetail(activeTaskId);
     },
 
     // —— 项目域动作 ——
-    // 进入（或离开）当前激活项目：清空该项目的对话状态，重新拉取讨论列表
+    // 进入（或离开）当前激活项目：清空该项目的对话/看板状态，重新拉取讨论与主卡片
     enterProject() {
       const state = store.get();
       const projectId = state.activeProjectId;
@@ -420,11 +419,14 @@
         activeSubmeetingId: null,
         discussionHistory: [],
         messages: {},
+        missions: [],
+        boardMissionId: null,
         messagesLoading: false,
         discussionsLoading: !!projectId,
       });
       if (!projectId) return;
       actions.loadDiscussions();
+      syncMissions();
     },
 
     loadDiscussions() {
@@ -672,9 +674,10 @@
       else localStorage.removeItem('solo.selectedModel');
     },
 
-    // —— 右侧主视图（编辑器 / 设置）——
+    // —— 右侧主视图（编辑器 / 任务看板 / 设置）——
     setRightMainView(view) {
-      store.set({ rightMainView: view === 'settings' ? 'settings' : 'editor' });
+      const next = view === 'settings' ? 'settings' : view === 'board' ? 'board' : 'editor';
+      store.set({ rightMainView: next });
     },
 
     setSettingsSection(section) {
@@ -690,6 +693,49 @@
         settingsModelDialogTick: options.addModel ? state.settingsModelDialogTick + 1 : state.settingsModelDialogTick,
       });
     },
+
+    // —— 任务看板 / 主卡片动作 ——
+    // 任务状态栏整栏点击：有活跃主卡片直达详情，否则进看板列表
+    openTaskBoard(missionId = null) {
+      const state = store.get();
+      const targetId = missionId || (selectors.currentMission(state) && selectors.currentMission(state).id) || null;
+      store.set({ rightMainView: 'board', boardMissionId: targetId });
+      syncMissions();
+    },
+    // 对话流主卡片标题点击：右侧看板详情
+    openMissionInBoard(missionId) {
+      if (!missionId) return;
+      store.set({ rightMainView: 'board', boardMissionId: missionId });
+      syncMissions();
+    },
+    backBoardList() {
+      store.set({ boardMissionId: null });
+    },
+    setBoardFilter(kind, value) {
+      if (kind === 'status') store.set({ boardStatusFilter: value });
+      else if (kind === 'role') store.set({ boardRoleFilter: value });
+    },
+    // 卡片内回答澄清（选项 / 自定义输入）
+    answerMission(missionId, questionId, answer, source = 'option') {
+      return postStrict(`/api/missions/${missionId}/answer`, { questionId, answer, source })
+        .then((mission) => {
+          store.set({ missions: store.get().missions.map((item) => (item.id === mission.id ? mission : item)) });
+          return mission;
+        })
+        .catch((error) => { logError(error); throw error; });
+    },
+    cancelMission(missionId) {
+      return postStrict(`/api/missions/${missionId}/cancel`, {}).then((mission) => {
+        store.set({ missions: store.get().missions.map((item) => (item.id === mission.id ? mission : item)) });
+      });
+    },
+    forkMission(missionId) {
+      return postStrict(`/api/missions/${missionId}/fork`, {}).then((mission) => {
+        store.set({ missions: [mission, ...store.get().missions], boardMissionId: mission.id });
+        return mission;
+      });
+    },
+    fetchMissionWork,
 
     // —— 左列宽度拖拽 ——
     resizeLeft(width) {
@@ -748,14 +794,6 @@
     selectMessage(id) {
       store.set({ selectedMessageId: id });
     },
-    togglePopup(tabId) {
-      const state = store.get();
-      const next = state.popupTab === tabId ? null : tabId;
-      store.set({ popupTab: next });
-      if (next === 'team') syncTeam(state.activeTaskId);
-      else if (next === 'artifacts') syncArtifacts(state.activeTaskId);
-      else if (next === 'terminals') syncTerminals();
-    },
 
     toggleAutoApprove() {
       const next = !store.get().autoApprove;
@@ -765,40 +803,6 @@
       });
     },
 
-    startTeam() {
-      const state = store.get();
-      const task = selectors.activeTask(state);
-      const subtasks = (task && state.subtasks[task.id]) || [];
-      const agents = state.agents;
-      if (!task || !subtasks.length || !agents.length) return;
-      const plan = agents
-        .map((agent, index) => ({
-          agentId: agent.id,
-          subtaskIds: subtasks.filter((_, i) => i % agents.length === index).map((item) => item.id),
-        }))
-        .filter((entry) => entry.subtaskIds.length);
-      postJson(`/api/tasks/${task.id}/runTeam`, { plan }).then((result) => {
-        if (result && result.error) {
-          store.set({ teamError: result.error });
-          return;
-        }
-        store.set({ teamError: '' });
-        syncTeam(task.id);
-        syncTasks();
-      });
-    },
-    pauseTeam() {
-      const session = selectors.mainSession(store.get());
-      if (session) postJson(`/api/sessions/${session.id}/pause`).catch(logError);
-    },
-    resumeTeam() {
-      const session = selectors.mainSession(store.get());
-      if (session) postJson(`/api/sessions/${session.id}/resume`).catch(logError);
-    },
-    stopTeam() {
-      const session = selectors.mainSession(store.get());
-      if (session) postJson(`/api/sessions/${session.id}/stop`).catch(logError);
-    },
     decideApproval(id, approved) {
       postJson(`/api/approvals/${id}/decide`, { approved }).then(() => syncApprovals());
     },
@@ -820,18 +824,20 @@
       const state = store.get();
       if (payload.event === 'taskCreated') {
         syncTasks(payload.data.id);
-      } else if (payload.event === 'taskUpdated') {
-        syncTasks();
-      } else if (payload.event === 'subtaskAdvanced') {
-        mergeSubtask(payload.data);
+      } else if (payload.event === 'taskUpdated' || payload.event === 'subtaskAdvanced') {
         syncTasks();
       } else if (payload.event === 'sessionStateChanged') {
         mergeSession(payload.data);
         syncTasks();
-      } else if (payload.event === 'agentStarted' || payload.event === 'agentProgress' || payload.event === 'agentFinished') {
-        if (payload.data.taskId === state.activeTaskId) syncTeam(payload.data.taskId);
-      } else if (payload.event === 'artifactRegistered') {
-        if (payload.data.taskId === state.activeTaskId) syncArtifacts(payload.data.taskId);
+      } else if (payload.event === 'missionCreated' || payload.event === 'missionUpdated') {
+        // 主卡片全量直接合并（节拍刷新频率低），并按锚点倒序保持看板/状态栏顺序
+        const mission = payload.data;
+        if (!mission || mission.projectId !== store.get().activeProjectId) return;
+        const current = store.get().missions;
+        const exists = current.some((item) => item.id === mission.id);
+        const merged = exists ? current.map((item) => (item.id === mission.id ? mission : item)) : [mission, ...current];
+        merged.sort((a, b) => (b.anchorTs || b.updatedAt) - (a.anchorTs || a.updatedAt));
+        store.set({ missions: merged });
       } else if (payload.event === 'approvalRequested' || payload.event === 'approvalDecided' || payload.event === 'approvalAutoApproved') {
         syncApprovals();
       } else if (payload.event === 'discussionCreated') {

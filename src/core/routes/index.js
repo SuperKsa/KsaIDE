@@ -2,7 +2,7 @@
 // 支持同步/异步（Promise）处理结果：远程项目文件、git、SSH 探测都会返回 Promise，由分发层统一等待
 function createRoutes({ eventBus, orchestrator, services, corsHeaders, getLan, getLocal }) {
   const {
-    fileService, outlineService, gitService, terminalHost, systemMonitor, discussionHub,
+    fileService, outlineService, gitService, terminalHost, systemMonitor, discussionHub, missionHub,
     agentRuntime, approvalHub, artifactStore, traeSessionService, modelService, projectService,
   } = services;
   const echo = (value) => value; // 编排层回调同步回传，直接把结果交还路由层
@@ -188,6 +188,15 @@ function createRoutes({ eventBus, orchestrator, services, corsHeaders, getLan, g
     post('/api/submeetings/:id/pause', [], (body, params) => discussionHub.pause(params.id, echo)),
     post('/api/submeetings/:id/resume', [], (body, params) => discussionHub.resume(params.id, echo)),
     post('/api/submeetings/:id/conclude', ['conclusion'], (body, params) => discussionHub.conclude(params.id, { conclusion: body.conclusion }, echo)),
+
+    // —— 主卡片 / 任务看板（missionHub）：澄清回答、取消、Fork、工作细节同源消息 ——
+    get('/api/missions', (ctx) => missionHub.listMissions(ctx.query.get('projectId') || null, echo)),
+    get('/api/missions/:id', (ctx) => missionHub.getMissionView(ctx.params.id, echo)),
+    get('/api/missions/:id/work', (ctx) => missionHub.workMessages(ctx.params.id, ctx.query.get('subtaskId') || null, echo)),
+    post('/api/missions/:id/answer', ['questionId', 'answer'], (body, params) =>
+      missionHub.answer(params.id, { questionId: body.questionId, answer: body.answer, source: body.source }, echo)),
+    post('/api/missions/:id/cancel', [], (body, params) => missionHub.cancel(params.id, echo)),
+    post('/api/missions/:id/fork', [], (body, params) => missionHub.fork(params.id, echo)),
 
     // —— 多 Agent 并行运行时（agentRuntime）——
     {

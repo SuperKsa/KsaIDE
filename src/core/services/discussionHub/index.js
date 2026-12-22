@@ -2,9 +2,8 @@
 // - 数据一律经 jsonStore 公共出入函数读写；事件经 eventBus 广播，core 装配处统一转发 renderer
 // - 撤回 = 消息置 withdrawn 占位并剔出上下文预算；重编辑 = 撤回原件（若在场）再重发为新消息
 // - 上下文治理：digest() 只带最近 N 条 + 被引用条目，对应原话"剔除老旧过时信息再带入 agent"
-// - 产品总监响应集中在 directorPolicy 单一函数（M4 规则化模拟，M5 接真 agent）
+// - 第 8 轮：产品总监编排（需求澄清/会议/岗位并行）移至 missionHub；本服务只做讨论/消息/会议实体与落库
 // - 精修：submeeting 分 kind:'submeeting'|'meeting'，会议按角色 800ms 节拍模拟发言，可暂停/恢复/插话/收敛
-const { directorPolicy } = require('./directorPolicy');
 
 // 会议模拟节拍（ms）与角色发言模板（表驱动，表外角色走通用句）
 const meetingBeatMs = 800;
@@ -98,6 +97,7 @@ function createDiscussionHub({ store, eventBus, getActiveProjectId = () => null 
     return stored;
   }
 
+  // 用户发送消息：只负责落库与广播；需求理解/澄清/派工由 core 装配的 missionHub 订阅 messageSent 编排
   function sendMessage(input, cb) {
     mustFind('discussions', input.discussionId, 'discussion');
     const message = insertMessage({
@@ -107,15 +107,34 @@ function createDiscussionHub({ store, eventBus, getActiveProjectId = () => null 
       content: input.content,
       reEditOf: input.reEditOf,
     });
-    // 产品总监规则响应：需求类消息 → 理解确认 + 子会议分配；开会/难题 → 会议实体
-    const plan = directorPolicy(message);
-    let reply = null;
-    let submeeting = null;
-    if (plan) {
-      if (plan.submeeting) submeeting = conveneInternal({ discussionId: input.discussionId, ...plan.submeeting });
-      reply = insertMessage({ discussionId: input.discussionId, role: 'director', speaker: '产品总监', content: plan.reply });
-    }
-    return cb({ message, reply, submeeting });
+    return cb({ message });
+  }
+
+  // 产品编排层（missionHub）写入 Agent/总监消息：与普通消息同表同流，meta 带步骤/主卡片归属
+  function appendAgentMessage(fields) {
+    return insertMessage({
+      discussionId: fields.discussionId,
+      role: fields.role || 'agent',
+      speaker: fields.speaker || null,
+      content: fields.content,
+      meta: fields.meta || null,
+    });
+  }
+
+  // 主卡片澄清选项/卡片内回答的用户消息留痕（meta.missionAnswer 让订阅方跳过二次驱动）
+  function recordUserMessage(fields) {
+    return insertMessage({
+      discussionId: fields.discussionId,
+      role: 'user',
+      speaker: null,
+      content: fields.content,
+      meta: fields.meta || null,
+    });
+  }
+
+  // 供产品编排层读取讨论实体（不存在返回 null，事件订阅里不抛错）
+  function getDiscussion(id) {
+    return all('discussions').find((item) => item.id === id) || null;
   }
 
   // 撤回：原件保留为"已撤回"占位，同时剔出上下文预算
@@ -395,6 +414,7 @@ function createDiscussionHub({ store, eventBus, getActiveProjectId = () => null 
   return {
     createDiscussion, listDiscussions, renameDiscussion, closeDiscussion,
     sendMessage, withdrawMessage, reEditMessage, listMessages,
+    appendAgentMessage, recordUserMessage, getDiscussion,
     convene, speak, pause, resume, conclude, listSubmeetings, getSubmeeting,
     digest, logSessionActivity, logAgentStep, syncImportedDiscussion, seed, ensureProjectDiscussion,
   };
