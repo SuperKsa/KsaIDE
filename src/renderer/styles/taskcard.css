@@ -1,0 +1,509 @@
+/* 公共任务卡片 TaskCard / TaskSteps / FollowUpList / 会议聊天样式
+   设计原则：卡片本身是唯一容器，内部用留白与细分隔线分区，不再层层套子卡片；
+   色彩克制：默认中性灰，绿色只给运行中/最终交付/可点击主行动，琥珀色只给待确认与剩余未执行，红色只给失败步骤 */
+
+.task-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 5px 10px;
+  padding: 10px 12px;
+  background: #1b1b1e;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  color: var(--color-text);
+}
+.task-card:hover { background: #1b1b1e; border-color: var(--color-border-strong); }
+
+/* —— 头部 —— */
+.task-card-head { cursor: pointer; min-width: 0; align-items: center; }
+.task-card-badge { flex: none; }
+.task-card-title { flex: 0 1 auto; font-size: 13px; font-weight: 700; color: var(--color-text); }
+.task-card-time { margin-left: auto; color: #6f6f77; font-size: 11px; }
+.task-card-status {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.task-tone--warn { color: #d9a441; }
+.task-tone--ok { color: var(--color-accent); }
+.task-tone--info { color: #8a8a92; }
+.task-tone--danger { color: var(--color-danger); }
+.task-tone--idle { color: var(--color-text-dim); }
+.task-card-open { margin-left: 0; color: #6f6f77; }
+
+/* —— 通用小标题：统一中性色加粗，不用彩色 —— */
+.task-field-label,
+.task-field-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-text);
+  letter-spacing: 0.2px;
+}
+.task-field-title { margin-bottom: 2px; }
+
+/* —— 总监理解（随沟通实时丰富） —— */
+.task-understanding {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--color-text-soft);
+}
+.task-understanding-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.task-understanding-pending {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 400;
+  color: #8a8a92;
+}
+.task-understanding-line { color: #b8b8be; }
+
+/* —— 当前待答提问：选完即消失，只保留必要选项与补充输入 —— */
+.task-question-block { display: flex; flex-direction: column; gap: 4px; padding-top: 8px; border-top: 1px solid #26262b; }
+.task-question-block .clarify-q { padding: 0; border-top: none; }
+.task-question-block .clarify-q-title { font-size: 12.5px; font-weight: 700; color: var(--color-text); margin-bottom: 3px; }
+.task-question-block .clarify-q-hint { font-size: 11.5px; color: #8a8a92; margin-bottom: 5px; }
+.task-question-block .clarify-options { gap: 3px; }
+.task-question-block .clarify-option {
+  align-items: baseline;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: #212125;
+  color: #c2c2c8;
+  line-height: 1.5;
+}
+.task-question-block .clarify-option::before { color: #6f6f77; }
+.task-question-block .clarify-option:hover:not(:disabled) {
+  border-color: #3b3b42;
+  background: #26262b;
+  color: var(--color-text);
+}
+.task-question-block .clarify-option:disabled { opacity: 0.5; }
+.task-question-block .clarify-custom { margin-top: 6px; }
+.task-question-block .clarify-input {
+  border: 1px solid #33333a;
+  background: #18181b;
+  color: var(--color-text);
+}
+.task-question-block .clarify-input:focus { border-color: #3f7f5c; }
+
+/* —— 会议结论：可点击查看完整讨论过程 —— */
+.task-meeting-field {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 7px 9px;
+  border: none;
+  border-left: 2px solid #4a4a52;
+  border-radius: 0 5px 5px 0;
+  background: #202024;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #b8b8be;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.task-meeting-field:hover { background: #24242a; border-left-color: var(--color-accent); }
+.task-meeting-field .task-field-label { flex: none; white-space: nowrap; color: var(--color-text); }
+.task-meeting-text { flex: 1 1 auto; min-width: 0; }
+.task-meeting-more { flex: none; margin-left: auto; font-size: 11.5px; color: #8a8a92; white-space: nowrap; }
+.task-meeting-field:hover .task-meeting-more { color: var(--color-accent); }
+
+/* —— 模型处理中提示（三点脉冲动画） —— */
+.task-pending { display: flex; align-items: center; gap: 7px; padding: 2px 0; font-size: 12px; color: #a0a0a8; }
+.task-pending-dots { display: inline-flex; align-items: center; gap: 3px; flex: none; }
+.task-pending-dots i {
+  display: block;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--color-accent);
+  opacity: 0.35;
+  animation: task-pending-blink 1.2s infinite ease-in-out;
+}
+.task-pending-dots i:nth-child(2) { animation-delay: 0.18s; }
+.task-pending-dots i:nth-child(3) { animation-delay: 0.36s; }
+.task-pending-text { min-width: 0; line-height: 1.5; }
+@keyframes task-pending-blink {
+  0%, 80%, 100% { opacity: 0.25; transform: scale(0.85); }
+  40% { opacity: 1; transform: scale(1); }
+}
+
+.task-subtask-detail-text { font-size: 12px; line-height: 1.65; color: #b0b0b6; }
+
+/* —— 执行安排：纯文字，紧凑不抢戏 —— */
+.task-plan {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 0 0;
+  border: none;
+  border-top: 1px solid #26262b;
+  border-radius: 0;
+  background: transparent;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.task-plan-overview { color: #a8a8b0; margin-bottom: 3px; }
+.task-plan-stage { margin-top: 4px; }
+.task-plan-stage-name { font-weight: 700; color: #d0d0d5; }
+.task-plan-item { display: flex; gap: 4px; padding-left: 1px; color: #a8a8b0; }
+.task-role-tag { color: #8a8a92; font-weight: 600; white-space: nowrap; }
+
+/* —— 子任务列表：不要外框与深色底，只用细分割线行 —— */
+.task-subtasks {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  border: none;
+  border-top: 1px solid #26262b;
+  border-radius: 0;
+  overflow: visible;
+  background: transparent;
+}
+.task-card--sub {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  gap: 0;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid #26262b;
+  border-radius: 0;
+  transition: background 0.12s ease;
+}
+.task-card--sub:last-child { border-bottom: none; }
+.task-card--sub:hover { background: transparent; border-color: #26262b; }
+.task-card--sub .task-card-head { padding: 7px 2px; gap: 7px; }
+.task-card--sub:hover .task-card-head { background: #202024; border-radius: 5px; }
+.task-card--sub .task-card-title { font-size: 12px; font-weight: 500; color: #c6c6cc; }
+.task-card--sub .task-card-badge {
+  min-width: 52px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #26262b;
+  color: #9a9aa2;
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+}
+.task-card--sub .task-card-time { color: #6f6f77; }
+.task-card--sub .task-card-status { font-size: 11.5px; }
+.task-card--sub .task-card-open { color: #5c5c63; }
+.task-card--sub .task-card-open { margin-left: 0; }
+
+/* 子任务详情页（任务看板）：恢复卡片容器样式 */
+.task-card--sub.task-card--detail {
+  padding: 12px 14px;
+  gap: 10px;
+  background: #1b1b1e;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+}
+.task-card--sub.task-card--detail .task-card-head { padding: 0; }
+.task-card--sub.task-card--detail:hover { background: #1b1b1e; }
+
+/* —— 执行详情：步骤流（仅看板详情） —— */
+.task-detail-panel { border: none; border-top: 1px solid #26262b; border-radius: 0; background: transparent; overflow: visible; }
+.task-detail-title { padding: 0 0 4px; border-bottom: none; font-size: 12px; font-weight: 700; color: var(--color-text); }
+.task-steps-scroll { max-height: 220px; overflow-y: auto; padding: 6px 0; }
+.task-steps-list { margin: 0 !important; padding-left: 8px !important; }
+.task-steps .task-step-time { display: inline-block; margin-left: 6px; color: #6f6f77; font-size: 11px; }
+.task-detail-panel--full .task-steps-scroll { max-height: none; overflow-y: visible; }
+
+/* 失败步骤：红点 + 红色，仅此一处使用红色 */
+.step-status-dot--error { background: var(--color-danger) !important; }
+.step-row--error .step-icon,
+.step-row--error .step-title { color: #e05c4b; }
+
+/* —— 最终交付：唯一需要强视觉强调的成果区 —— */
+.task-final {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 0 0;
+  border-top: 1px solid #26262b;
+}
+.task-final-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #2c6a4a;
+  border-radius: 7px;
+  background: rgba(47, 191, 111, 0.08);
+  color: var(--color-text);
+  font-family: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.task-final-row:hover { background: rgba(47, 191, 111, 0.14); border-color: var(--color-accent-border); }
+.task-final-row .solo-file-icon,
+.task-final-row > svg { flex: none; color: var(--color-accent); }
+.task-final-name { flex: none; font-weight: 700; color: #e6e6ea; }
+.task-final-summary { flex: 1 1 auto; min-width: 0; color: #a8a8b0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-final-open { flex: none; margin-left: auto; font-size: 11.5px; color: var(--color-accent); white-space: nowrap; }
+
+/* —— 总监复核：一行中性文字，不做色块 —— */
+.task-reviewer {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #9a9aa2;
+}
+.task-reviewer-label { flex: none; font-weight: 600; color: #8a8a92; }
+.task-reviewer-text { min-width: 0; }
+
+/* —— 产出物：包含文档与改动文件，扁平列表 —— */
+.task-artifacts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 0 0;
+  border-top: 1px solid #26262b;
+}
+.task-artifacts-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.task-artifact-stats { display: inline-flex; align-items: baseline; gap: 8px; font-size: 11.5px; white-space: nowrap; }
+.task-artifact-stats .mission-stat-files { color: #9a9aa2; }
+.task-artifact-stats .mission-stat-add { color: #7fa88f; }
+.task-artifact-stats .mission-stat-del { color: #b8786f; }
+.task-output-list { display: flex; flex-direction: column; gap: 1px; }
+.task-output-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: #b8b8be;
+  font-family: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.task-output-row:hover { background: #232328; color: var(--color-text); }
+.task-output-row .mission-file-icon { flex: none; color: #7f7f88; display: inline-flex; }
+.task-output-row .mission-file-name { flex: none; max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #c6c6cc; }
+.task-output-row .mission-file-path { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #6f6f77; font-size: 11px; }
+.task-output-row .mission-file-add { flex: none; color: #7fa88f; font-size: 11px; }
+.task-artifacts-toggle {
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: #8a8a92;
+  font-size: 11.5px;
+  font-family: inherit;
+  cursor: pointer;
+}
+.task-artifacts-toggle:hover { color: var(--color-accent); }
+
+/* —— 剩余未执行：产出物之后，唯一用琥珀色标注的未完成提醒 —— */
+.task-remaining {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 0 0 9px;
+  border-top: 1px solid #26262b;
+  border-left: 2px solid #8a6a2a;
+}
+.task-remaining-title { color: #e0b35c; margin-bottom: 0; }
+.task-remaining-list { margin: 0; padding-left: 15px; font-size: 12px; line-height: 1.65; color: #c9b58f; }
+
+/* —— 后续计划：卡片最后，无框扁平列表；保留勾选、拖动、补充、取消 —— */
+.task-followups {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 0 0;
+  border: none;
+  border-top: 1px solid #26262b;
+  border-radius: 0;
+  background: transparent;
+}
+.task-followups-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.task-followups-cancel {
+  padding: 1px 6px;
+  border: 1px solid #35353c;
+  border-radius: 4px;
+  background: transparent;
+  color: #9a9aa2;
+  font-size: 11.5px;
+  font-family: inherit;
+  cursor: pointer;
+}
+.task-followups-cancel:hover { border-color: #6a4440; color: #d08074; }
+.task-followup-list {
+  list-style: none;
+  margin: 3px 0 4px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.task-followup {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 4px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  font-size: 12px;
+  color: #c6c6cc;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+.task-followup:hover { background: #222227; }
+.task-followup-drag { color: #5c5c63; cursor: grab; letter-spacing: -2px; }
+.task-followup-check {
+  padding: 0 2px;
+  border: none;
+  background: transparent;
+  color: var(--color-accent);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.task-followup-text { flex: 1; min-width: 0; color: #c6c6cc; }
+.task-followup--unchecked .task-followup-text { color: #6f6f77; text-decoration: line-through; }
+.task-followup--unchecked .task-followup-check { color: #6f6f77; }
+.task-followup--placeholder {
+  opacity: 0.3;
+  border-color: var(--color-accent-border);
+  border-style: dashed;
+  background: rgba(47, 191, 111, 0.08);
+}
+.task-followup--ghost {
+  position: fixed;
+  z-index: 999;
+  margin: 0;
+  pointer-events: none;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  border-color: var(--color-accent-border);
+  background: #25252c;
+}
+body.is-dragging-followup { cursor: grabbing; }
+body.is-dragging-followup .task-followup { cursor: grabbing; }
+.task-followup-add { display: flex; gap: 6px; margin-top: 3px; }
+.task-followup-input {
+  flex: 1;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid #33333a;
+  border-radius: 4px;
+  background: #18181b;
+  color: var(--color-text);
+  font-size: 12px;
+  font-family: inherit;
+  outline: none;
+}
+.task-followup-input:focus { border-color: #3f7f5c; }
+.task-followup-hint { margin-top: 2px; font-size: 11px; line-height: 1.45; color: #6f6f77; }
+
+/* —— 底部动作与结束信息：窄卡片下自动换行，避免耗时/消耗被裁切 —— */
+.task-actions { padding-top: 6px; border-top: 1px solid #26262b; align-items: center; flex-wrap: wrap; row-gap: 4px; }
+.task-actions .mission-end-meta {
+  flex: 1 1 100%;
+  margin-left: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #6f6f77;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* —— 会议讨论过程详情（任务看板子任务卡片详情） —— */
+.meeting-detail { gap: 10px; }
+.meeting-detail-head { display: flex; align-items: baseline; gap: 8px; }
+.meeting-detail-title { font-size: 12px; color: #9a9aa2; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.meeting-detail-empty { font-size: 12px; color: #8a8a92; padding: 6px 0; }
+.meeting-chat { display: flex; flex-direction: column; gap: 9px; max-height: 460px; overflow-y: auto; padding: 2px 0; }
+.meeting-msg { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; max-width: 88%; }
+.meeting-msg--self { align-self: flex-end; align-items: flex-end; }
+.meeting-msg-meta { display: flex; align-items: baseline; gap: 6px; font-size: 11px; }
+.meeting-msg-speaker { font-weight: 600; color: #b8b8be; }
+.meeting-msg-time { color: #6f6f77; }
+.meeting-msg-bubble {
+  padding: 6px 10px;
+  border: 1px solid #2c2c32;
+  border-radius: 8px 8px 8px 2px;
+  background: #212125;
+  color: #c6c6cc;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.meeting-msg--self .meeting-msg-bubble {
+  border-color: #2c5b42;
+  border-radius: 8px 8px 2px 8px;
+  background: rgba(47, 191, 111, 0.1);
+  color: #d6e8dd;
+}
+.meeting-detail-conclusion {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 8px 0 0;
+  border-top: 1px solid #26262b;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #b8b8be;
+}
+
+/* —— 任务看板：列表与详情 —— */
+.task-board-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.board-card-session { display: flex; align-items: center; gap: 6px; margin-top: 2px; font-size: 11px; color: var(--color-text-dim); }
+.board-card-session-label { padding: 0 5px; border-radius: 3px; background: #26262d; color: #9a9aa2; }
+.board-card-session-name { color: #a8a8b0; }
+.board-detail-submeta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; font-size: 11.5px; color: var(--color-text-dim); }
+.board-detail-parent { color: var(--color-text-dim); }
+.board-detail-host .task-card { margin: 0; }
+
+/* 任务状态栏暂停点 */
+.task-entry-dot--paused { background: #d9a441; }
+
+/* 左侧消息流内的旧规则 `.message-list .solo-card { border: none }` 优先级更高：这里显式覆盖卡片与子任务行 */
+.message-list .task-card {
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: #1b1b1e;
+}
+.message-list .task-card:hover { border-color: var(--color-border-strong); background: #1b1b1e; }
+.message-list .task-card--sub {
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-bottom: 1px solid #26262b;
+  border-radius: 0;
+  background: transparent;
+}
+.message-list .task-card--sub:hover { background: transparent; }
+.message-list .task-card--sub:last-child { border-bottom: none; }

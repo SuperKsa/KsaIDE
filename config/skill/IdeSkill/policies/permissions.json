@@ -1,0 +1,50 @@
+{
+  "description": "工具权限与审批策略：动作 → 风险级别 → 是否默认需审批；路径限制与破坏性命令拦截。",
+  "actions": {
+    "read": { "level": "safe", "approval": "never", "description": "读取目录/文件/搜索，不修改状态" },
+    "edit": { "level": "write", "approval": "auto", "description": "写入/编辑项目文件，必须记录 fileService 快照" },
+    "execute": { "level": "high", "approval": "auto", "description": "执行项目命令；命中破坏性模式时直接拒绝" },
+    "git": { "level": "write", "approval": "never", "description": "只读 Git 状态/差异；禁止自动提交推送" },
+    "skill": { "level": "safe", "approval": "never", "description": "加载 IdeSkill 技能说明" },
+    "question": { "level": "interactive", "approval": "never", "description": "向用户提问，阻塞等待回答" },
+    "todo": { "level": "safe", "approval": "never", "description": "更新步骤清单" },
+    "finish": { "level": "safe", "approval": "never", "description": "结束回合并提交结构化结果" }
+  },
+  "pathPolicy": {
+    "rootMode": "projectRoot",
+    "allowAbsoluteInsideRoot": true,
+    "denyOutsideRoot": true,
+    "denyPatterns": [".git/", "node_modules/", ".env", "*.pem", "*.key", "id_rsa"],
+    "allowHiddenProjectDocs": [".ksaIDE/"]
+  },
+  "commandPolicy": {
+    "cwdMode": "projectRoot",
+    "timeoutMsDefault": 120000,
+    "timeoutMsMax": 600000,
+    "maxOutputChars": 20000,
+    "denyPatterns": [
+      "\\brm\\s+-rf\\s+(/|~|\\*|\\.\\.)",
+      "\\bdel\\s+/[sq].*\\*",
+      "\\bformat\\b",
+      "\\bshutdown\\b",
+      "\\breboot\\b",
+      "git\\s+reset\\s+--hard",
+      "git\\s+push\\s+--force",
+      "git\\s+clean\\s+-fd",
+      "\\bcurl\\b.*\\|\\s*(sh|bash|powershell)",
+      "\\biwr\\b.*\\|\\s*iex",
+      "\\bRemove-Item\\b.*-Recurse.*(C:\\\\|/|~)"
+    ],
+    "approvalRequiredPatterns": []
+  },
+  "approval": {
+    "autoApproveDefault": false,
+    "frontendFlag": "autoApprove",
+    "onDenied": "return tool error text to model; do not abort mission"
+  },
+  "limits": {
+    "maxToolRounds": 24,
+    "maxParallelTools": 4,
+    "maxStepsPerSubtask": 60
+  }
+}

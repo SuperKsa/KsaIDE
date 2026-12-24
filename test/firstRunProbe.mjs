@@ -28,8 +28,7 @@ const check = (name, ok, detail = '') => {
 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solo-first-run-'));
 const child = spawn(process.execPath, [path.join(appRoot, 'src/core/index.js')], {
-  // TRAE_DB_FILE 指向不存在的库：首启门禁验证“干净数据目录”，不受本机 Trae 自动激活工作区影响
-  env: { ...process.env, SOLO_DATA_DIR: dataDir, SOLO_LAN_PORT: String(freePort), TRAE_DB_FILE: path.join(dataDir, 'no-trae.db') },
+  env: { ...process.env, SOLO_DATA_DIR: dataDir, SOLO_LAN_PORT: String(freePort) },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 

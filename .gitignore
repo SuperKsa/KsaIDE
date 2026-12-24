@@ -1,5 +1,7 @@
 node_modules/
+out/
 dist/
 data/
 *.log
 .DS_Store
+/doc/screenshots

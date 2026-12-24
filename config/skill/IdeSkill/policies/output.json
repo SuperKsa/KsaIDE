@@ -1,0 +1,84 @@
+{
+  "description": "主卡片与各阶段结构化输出契约。所有 LLM JSON 输出必须符合此结构，运行时做字段归一化与降级。",
+  "jsonExtraction": {
+    "stripCodeFence": true,
+    "requireJsonObject": true,
+    "maxRepairAttempts": 1
+  },
+  "missionCard": {
+    "description": "渲染层 TaskCard 直接消费的字段（由 mission 运行时状态派生）。",
+    "fields": {
+      "id": "string",
+      "badge": "string=总监",
+      "title": "string<=24字",
+      "timeText": "string",
+      "statusKey": "clarifying|meeting|running|completed|cancelled",
+      "statusText": "string",
+      "statusTone": "idle|working|ok|error|info",
+      "sourceSession": "string",
+      "understanding": "{ label:string, lines:string[], docHint?:string }",
+      "documents": "[{ name:string, path:string }]",
+      "questions": "[{ id,q,hint,options:[{label,reply}],allowCustom:true,answer?,customAnswer?,source? }]",
+      "meetingConclusion": "string",
+      "thinkingText": "string",
+      "rolesLine": "string",
+      "plan": "{ title:string, overview?:string, stages:[{name:string,items:[{role:string,text:string}]}] }",
+      "subtasks": "[{ id,role,roleLabel,badge,title,detail,status,steps:[{kind,title,detail,time}], startedAt, finishedAt, workCount }]",
+      "delivery": "{ completed:string[], remaining:string[], usage:string[], artifacts:[{name,path,additions,deletions}], reviewer?:string }",
+      "followUps": "[{ id,text,checked:boolean }]",
+      "stats": "{ files:number, additions:number, deletions:number, durationMs:number, tokens:number }",
+      "endMeta": "string",
+      "actions": "[{ id:'copy'|'fork', label, icon? }]"
+    }
+  },
+  "stages": {
+    "understanding": {
+      "title": "string",
+      "intent": "game|web|app|generic",
+      "understanding": "{ lines: string[] }",
+      "questions": "[{ id,q,hint,options:[{label,reply}] }]",
+      "docMarkdown": "string"
+    },
+    "clarify": {
+      "action": "ask|meeting",
+      "brief": "string",
+      "question": "可选 { id,q,hint,options:[{label,reply}] }"
+    },
+    "meeting": {
+      "title": "string",
+      "utterances": "[{ speaker, content }]",
+      "conclusion": "string<=60字",
+      "roles": "[{ code, label }]",
+      "docMarkdown": "string"
+    },
+    "plan": {
+      "plan": "{ title, overview, stages:[{name,items:[{role,text}]}] }",
+      "rolesLine": "string",
+      "subtasks": "[{ role,roleLabel,badge,title,detail,steps:[{kind,title,detail}] }]"
+    },
+    "subtaskResult": {
+      "status": "done|blocked",
+      "summary": "string",
+      "changedFiles": "[string]",
+      "steps": "[{ kind,title,detail }]",
+      "documents": "[{ name,path }]",
+      "usage": "[string]",
+      "remaining": "[string]",
+      "notes": "string"
+    },
+    "review": {
+      "reviewer": "string",
+      "delivery": "{ completed:string[], remaining:string[], usage:string[] }",
+      "followUps": "[string]",
+      "summaryMarkdown": "string"
+    }
+  },
+  "statusTextMap": {
+    "clarifying": { "text": "需求确认中", "tone": "working" },
+    "meeting": { "text": "召开会议中", "tone": "working" },
+    "running": { "text": "开发中", "tone": "working" },
+    "completed": { "text": "任务已结束", "tone": "info" },
+    "cancelled": { "text": "任务已取消", "tone": "idle" }
+  },
+  "stepKindEnum": ["think", "search", "read", "edit", "command", "verify", "doc", "meeting", "board"]
+}

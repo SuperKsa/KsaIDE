@@ -1,0 +1,226 @@
+{
+  "version": "1.0.0",
+  "description": "SoloStudio 编程 Agent 工具注册表：名称、模型可见描述、入参 schema、权限动作与核心服务映射。",
+  "tools": [
+    {
+      "name": "list_dir",
+      "description": "列出项目内某个目录的直接子项（文件夹在前）。path 省略时列项目根目录。",
+      "permission": "read",
+      "handler": "fileService.list",
+      "input": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string", "description": "相对项目根或项目内的绝对目录路径，省略为项目根" }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "read_file",
+      "description": "读取项目内文本文件内容。大文件可指定 offset（起始行，从 1 开始）与 limit（行数）。",
+      "permission": "read",
+      "handler": "fileService.read",
+      "input": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string", "description": "相对项目根或项目内的绝对文件路径" },
+          "offset": { "type": "number", "description": "起始行号，从 1 开始，默认 1" },
+          "limit": { "type": "number", "description": "最多读取行数，默认 400" }
+        },
+        "required": ["path"]
+      }
+    },
+    {
+      "name": "search_files",
+      "description": "在项目文件中搜索文本或正则表达式，返回匹配的文件、行号与行内容。",
+      "permission": "read",
+      "handler": "toolHost.searchFiles",
+      "input": {
+        "type": "object",
+        "properties": {
+          "pattern": { "type": "string", "description": "要搜索的文本或正则" },
+          "path": { "type": "string", "description": "限定搜索的子目录，省略为项目根" },
+          "regex": { "type": "boolean", "description": "是否按正则解析，默认 false" },
+          "caseSensitive": { "type": "boolean", "description": "是否区分大小写，默认 false" },
+          "maxResults": { "type": "number", "description": "最多返回条数，默认 80" }
+        },
+        "required": ["pattern"]
+      }
+    },
+    {
+      "name": "find_files",
+      "description": "按文件名/路径 glob 模式查找项目内文件，例如 **/*.vue、src/**/*.js。",
+      "permission": "read",
+      "handler": "toolHost.findFiles",
+      "input": {
+        "type": "object",
+        "properties": {
+          "pattern": { "type": "string", "description": "glob 模式" },
+          "path": { "type": "string", "description": "限定查找的子目录，省略为项目根" },
+          "maxResults": { "type": "number", "description": "最多返回文件数，默认 80" }
+        },
+        "required": ["pattern"]
+      }
+    },
+    {
+      "name": "write_file",
+      "description": "创建新文件或整体覆盖已有文件，自动创建缺失父目录。局部修改请使用 edit_file。",
+      "permission": "edit",
+      "handler": "fileService.write",
+      "input": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string", "description": "相对项目根或项目内的绝对文件路径" },
+          "content": { "type": "string", "description": "完整文件内容" }
+        },
+        "required": ["path", "content"]
+      }
+    },
+    {
+      "name": "edit_file",
+      "description": "对已有文本文件做精确字符串替换。oldString 必须与文件内容完全一致且默认只能出现一次；replaceAll=true 时替换全部。",
+      "permission": "edit",
+      "handler": "toolHost.editFile",
+      "input": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string", "description": "相对项目根或项目内的绝对文件路径" },
+          "oldString": { "type": "string", "description": "要替换的原文，必须精确匹配" },
+          "newString": { "type": "string", "description": "替换后的新文本，必须与 oldString 不同" },
+          "replaceAll": { "type": "boolean", "description": "是否替换所有匹配项，默认 false" }
+        },
+        "required": ["path", "oldString", "newString"]
+      }
+    },
+    {
+      "name": "run_command",
+      "description": "在项目根目录执行一条系统命令，返回退出码、stdout、stderr。禁止破坏性操作与拼接分隔符噪音输出。",
+      "permission": "execute",
+      "handler": "toolHost.runCommand",
+      "input": {
+        "type": "object",
+        "properties": {
+          "command": { "type": "string", "description": "要执行的命令" },
+          "cwd": { "type": "string", "description": "相对项目根的工作目录，省略为项目根" },
+          "timeoutMs": { "type": "number", "description": "超时毫秒数，默认 120000，最大 600000" }
+        },
+        "required": ["command"]
+      }
+    },
+    {
+      "name": "git_status",
+      "description": "查看当前项目 Git 工作区状态（分支与变更文件）。",
+      "permission": "git",
+      "handler": "gitService.status",
+      "input": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "git_diff",
+      "description": "查看当前项目 Git 差异，可指定单个文件路径。",
+      "permission": "git",
+      "handler": "gitService.diff",
+      "input": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string", "description": "可选，限定某个文件" }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "load_skill",
+      "description": "当任务匹配某个技能描述时，加载该技能的完整说明与资源。",
+      "permission": "skill",
+      "handler": "skillConfig.loadSkill",
+      "input": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "description": "技能 id（来自 manifest 技能列表或技能名称）" }
+        },
+        "required": ["id"]
+      }
+    },
+    {
+      "name": "ask_user",
+      "description": "仅在必须由用户决策且无法从项目推断时提问；提供带选项的问题，推荐项放第一位。主流程中优先使用主卡片澄清问题。",
+      "permission": "question",
+      "handler": "missionHub.askUser",
+      "input": {
+        "type": "object",
+        "properties": {
+          "question": { "type": "string", "description": "问题" },
+          "options": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "可点选选项，第一项为推荐项"
+          },
+          "multiple": { "type": "boolean", "description": "是否允许多选，默认 false" }
+        },
+        "required": ["question", "options"]
+      }
+    },
+    {
+      "name": "update_todos",
+      "description": "更新当前子任务的执行步骤清单；每次传入完整清单，替换上一次结果。",
+      "permission": "todo",
+      "handler": "missionHub.updateTodos",
+      "input": {
+        "type": "object",
+        "properties": {
+          "todos": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "content": { "type": "string", "description": "步骤描述" },
+                "status": { "type": "string", "enum": ["pending", "in_progress", "completed", "cancelled"] }
+              },
+              "required": ["content", "status"]
+            }
+          }
+        },
+        "required": ["todos"]
+      }
+    },
+    {
+      "name": "finish",
+      "description": "结束当前回合并提交结构化结果（岗位执行结果或总监阶段结果）。",
+      "permission": "finish",
+      "handler": "engine.finish",
+      "input": {
+        "type": "object",
+        "properties": {
+          "summary": { "type": "string", "description": "结果摘要" },
+          "status": { "type": "string", "enum": ["done", "blocked"], "description": "岗位任务状态" },
+          "changedFiles": { "type": "array", "items": { "type": "string" } },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": { "type": "string" },
+                "title": { "type": "string" },
+                "detail": { "type": "string" }
+              }
+            }
+          },
+          "documents": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": { "name": { "type": "string" }, "path": { "type": "string" } }
+            }
+          },
+          "usage": { "type": "array", "items": { "type": "string" } },
+          "remaining": { "type": "array", "items": { "type": "string" } },
+          "notes": { "type": "string" }
+        },
+        "required": ["summary"]
+      }
+    }
+  ]
+}

@@ -1,9 +1,12 @@
-// Electron 主进程入口：创建主窗口、拉起 core-host 子进程、接通 IPC 骨干
-const { app, BrowserWindow, ipcMain, dialog, Menu } = require('electron');
-const { fork } = require('node:child_process');
-const path = require('node:path');
-const { ipcChannels } = require('./ipcChannels');
-const { captureScreenshotIfRequested } = require('./screenshot');
+// Electron 主进程入口（electron-vite main 入口）：创建主窗口、拉起 core-host 子进程、接通 IPC 骨干
+import { app, BrowserWindow, ipcMain, dialog, Menu } from 'electron';
+import { fork } from 'node:child_process';
+import path from 'node:path';
+import { ipcChannels } from '../shared/ipcChannels.mjs';
+import { captureScreenshotIfRequested } from './screenshot.js';
+
+// 工程根：开发态 out/main → 工程根；打包态 resources/app/out/main → resources/app
+const appRoot = path.resolve(__dirname, '..', '..');
 
 let mainWindow;
 let coreHost;
@@ -14,6 +17,13 @@ const deliveredCoreMessages = new Map();
 // 渲染层只访问本机/局域网 core：禁用 Chromium 系统代理，避免 Clash TUN 等代理把本地请求劫持成空响应
 app.commandLine.appendSwitch('no-proxy-server');
 
+// 开发者模式：SOLO_DEVTOOLS=1 或命令行 --devtools 时自动打开 DevTools，并把渲染层 console 转发到主进程终端
+const devMode = process.env.SOLO_DEVTOOLS === '1' || process.argv.includes('--devtools');
+if (process.env.SOLO_REMOTE_DEBUG_PORT) {
+  app.commandLine.appendSwitch('remote-debugging-port', String(process.env.SOLO_REMOTE_DEBUG_PORT));
+}
+if (devMode) console.log('[main] 开发者模式已开启（DevTools + renderer console 转发）');
+
 function createMainWindow() {
   mainWindow = new BrowserWindow({
     width: 1280,
@@ -22,12 +32,28 @@ function createMainWindow() {
     minHeight: 600,
     frame: false, // 标题栏自绘：窗口不带系统边框，留白由 renderer 绘制
     webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
+      preload: path.join(__dirname, '..', 'preload', 'index.js'),
       contextIsolation: true,
       sandbox: false, // preload 需 require 本目录的通道常量表与 electron 模块
     },
   });
-  mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+  // 开发态走 electron-vite 的 renderer dev server（HMR），打包/预览态读构建产物
+  if (process.env.ELECTRON_RENDERER_URL) mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL);
+  else mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+  if (devMode) {
+    mainWindow.webContents.openDevTools({ mode: 'detach' });
+    mainWindow.webContents.on('console-message', (_event, level, message, line, sourceId) => {
+      const text = String(message || '');
+      if (text.includes('Electron Security Warning')) return;
+      console.log(`[renderer:${level}] ${text} (${sourceId || 'unknown'}:${line || 0})`);
+    });
+    mainWindow.webContents.on('did-fail-load', (_event, code, description, url) => {
+      console.log(`[renderer] 加载失败 code=${code} ${description} url=${url}`);
+    });
+    mainWindow.webContents.on('render-process-gone', (_event, details) => {
+      console.log(`[renderer] 渲染进程异常退出 reason=${details.reason} exitCode=${details.exitCode}`);
+    });
+  }
   // 标题栏关闭 / 系统关闭统一经此拦截：未确认前阻止关闭并发 quitRequested
   mainWindow.on('close', (event) => {
     if (allowClose) return;
@@ -39,8 +65,8 @@ function createMainWindow() {
 }
 
 function startCoreHost() {
-  // inherit stdio：core 的日志直接落到主进程控制台，便于验证子进程存活
-  coreHost = fork(path.join(__dirname, '..', 'core', 'index.js'), {
+  // 后端 core 是独立 Node 进程（不参与前端打包）：直接以源码入口 fork，保持前后端进程级隔离
+  coreHost = fork(path.join(appRoot, 'src', 'core', 'index.js'), {
     stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
   });
   console.log(`[main] core-host 已拉起 pid=${coreHost.pid}`);

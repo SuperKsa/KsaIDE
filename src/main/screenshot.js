@@ -1,7 +1,7 @@
-// 验收截图辅助：SOLO_SCREENSHOT=1 时启动后抓整窗截图与上弹面板截图并退出（不进常规启动路径）
-const path = require('node:path');
-const fs = require('node:fs');
-const { app } = require('electron');
+// 验收截图辅助：SOLO_SCREENSHOT=1 时启动后抓整窗截图并退出（不进常规启动路径）
+import path from 'node:path';
+import fs from 'node:fs';
+import { app } from 'electron';
 
 function captureScreenshotIfRequested(mainWindow) {
   if (process.env.SOLO_SCREENSHOT !== '1') return;
@@ -12,26 +12,14 @@ function captureScreenshotIfRequested(mainWindow) {
     mainWindow.webContents.capturePage().then((image) => {
       const png = image.toPNG();
       const size = image.getSize();
-      const output = path.join(__dirname, '..', '..', 'docs', 'screenshots', 'm1-layout.png');
+      // 开发态 out/main → 工程根；打包态 resources/app/out/main → resources/app
+      const output = path.join(path.resolve(__dirname, '..', '..'), 'docs', 'screenshots', 'm1-layout.png');
       fs.mkdirSync(path.dirname(output), { recursive: true });
       fs.writeFileSync(output, png);
       console.log(`[main] 截图已保存 ${output} 尺寸=${size.width}x${size.height} 字节=${png.length}`);
-      // 补拍：点开“团队”上弹面板，验证上弹衔接（同属验收取证）
-      mainWindow.webContents
-        .executeJavaScript(`document.querySelector('.task-status-row .solo-statusbar-seg').click(); true`)
-        .then(() =>
-          setTimeout(() => {
-            mainWindow.webContents.capturePage().then((popupImage) => {
-              const popupPng = popupImage.toPNG();
-              const popupOutput = path.join(__dirname, '..', '..', 'docs', 'screenshots', 'm1-popup.png');
-              fs.writeFileSync(popupOutput, popupPng);
-              console.log(`[main] 截图已保存 ${popupOutput} 字节=${popupPng.length}`);
-              app.exit(0);
-            });
-          }, 400)
-        );
+      app.exit(0);
     });
   }, 2500); // 按验收要求：启动后 2.5 秒抓图
 }
 
-module.exports = { captureScreenshotIfRequested };
+export { captureScreenshotIfRequested };

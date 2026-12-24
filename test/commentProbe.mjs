@@ -1,4 +1,4 @@
-// hover 注释解析纯逻辑探针（node 直接执行 commentHover.js，用用户原话示例做断言）
+// hover 注释解析纯逻辑探针（node 读取 commentHover.js 源码，剥离 ESM import 后在 vm 里执行，用用户原话示例做断言）
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -6,10 +6,10 @@ import { fileURLToPath } from 'node:url';
 
 // 仓库根按本文件位置推导，换机器/换目录都能直接跑
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const code = fs.readFileSync(path.join(root, 'src/renderer/ui/commentHover.js'), 'utf8');
-const context = { window: { soloUi: {} } };
-vm.runInNewContext(code, context);
-const { resolve } = context.window.soloUi.commentHover;
+// 第 9 轮：渲染层迁为 Vue + ESM，纯逻辑模块位于 src/renderer/lib/commentHover.js（剥离 export 后在 vm 执行）
+const raw = fs.readFileSync(path.join(root, 'src/renderer/lib/commentHover.js'), 'utf8');
+const code = `${raw.replace(/^\s*export\s+/gm, '')}\n;resolve;`;
+const resolve = vm.runInNewContext(code, {});
 
 const sample = `//函数注释
 function aa(){ //函数注释

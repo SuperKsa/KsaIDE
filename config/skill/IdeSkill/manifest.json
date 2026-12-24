@@ -1,0 +1,50 @@
+{
+  "name": "IdeSkill",
+  "version": "1.0.0",
+  "description": "SoloStudio AI 编程内核配置：主流程提示词、岗位 Agent、技能、工具契约、策略与模型协议。",
+  "protocol": "openai-compatible",
+  "baseDir": "config/skill/IdeSkill",
+  "prompts": {
+    "system": "prompts/system.md",
+    "understanding": "prompts/understanding.md",
+    "refresh": "prompts/refresh.md",
+    "clarify": "prompts/clarify.md",
+    "meeting": "prompts/meeting.md",
+    "plan": "prompts/plan.md",
+    "coding": "prompts/coding.md",
+    "review": "prompts/review.md",
+    "compaction": "prompts/compaction.md"
+  },
+  "agents": [
+    "agents/director.json",
+    "agents/research.json",
+    "agents/design.json",
+    "agents/frontend.json",
+    "agents/backend.json",
+    "agents/testing.json",
+    "agents/environment.json"
+  ],
+  "skills": [
+    "skills/clarify/SKILL.md",
+    "skills/codebase-explore/SKILL.md",
+    "skills/patch-edit/SKILL.md",
+    "skills/command-verify/SKILL.md",
+    "skills/git-delivery/SKILL.md",
+    "skills/ksaide-docs/SKILL.md",
+    "skills/review-delivery/SKILL.md"
+  ],
+  "tools": "tools/registry.json",
+  "policies": {
+    "permissions": "policies/permissions.json",
+    "context": "policies/context.json",
+    "output": "policies/output.json",
+    "storage": "policies/storage.json"
+  },
+  "providers": {
+    "default": "openai-compatible",
+    "adapters": {
+      "openai-compatible": "providers/openai-compatible.json",
+      "anthropic": "providers/anthropic.json"
+    }
+  }
+}

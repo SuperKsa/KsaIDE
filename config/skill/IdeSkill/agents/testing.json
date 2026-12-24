@@ -1,0 +1,12 @@
+{
+  "id": "testing",
+  "role": "testing",
+  "roleLabel": "测试",
+  "badge": "测试",
+  "description": "编写并运行测试与验收探针，验证关键路径、边界与回归。",
+  "intents": ["generic", "web", "app", "game"],
+  "prompt": "coding",
+  "tools": ["list_dir", "read_file", "search_files", "find_files", "write_file", "edit_file", "run_command", "git_diff", "load_skill"],
+  "skills": ["codebase-explore", "patch-edit", "command-verify"],
+  "mode": "subagent"
+}

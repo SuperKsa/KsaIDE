@@ -21,6 +21,22 @@ const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solo-api-probe-'));
 // 模拟旧版 project.json（迁移默认本地项目 = solo-studio 自身）
 fs.writeFileSync(path.join(dataDir, 'project.json'), JSON.stringify({ root: appRoot }));
+// 预置上一进程异常退出留下的 running 假态：验证 core 启动收口（会话→stopped、主卡片→paused 保留断点）
+fs.writeFileSync(path.join(dataDir, 'store.json'), JSON.stringify({
+  meta: {},
+  tasks: [{ id: 'task-stale-boot', title: '残留运行任务', status: 'running', createdAt: 1, updatedAt: 1 }],
+  sessions: [{ id: 'session-stale-boot', taskId: 'task-stale-boot', status: 'running', goal: '残留运行会话', model: 'default', sandbox: 'local', createdAt: 1 }],
+  missions: [{
+    id: 'mission-stale-boot', projectId: appRoot, discussionId: 'discussion-stale-boot',
+    title: '残留运行主卡片', intent: 'generic', status: 'running', pending: true, understandingPending: true,
+    brief: '残留', understanding: { label: '总监理解', lines: ['残留'] },
+    clarify: { index: 0, questions: [] }, commandLog: [], roles: [],
+    subtasks: [{ id: 'sub-stale-boot', role: 'frontend', roleLabel: '前端', badge: '前端-1', title: '残留子任务', detail: '', status: 'running', steps: [] }],
+    documents: [], followUps: [], files: [], stats: { fileCount: 0, files: 0, additions: 0, deletions: 0, durationMs: 0, tokens: 0 },
+    createdAt: 1, updatedAt: 1, anchorTs: 1,
+  }],
+  discussions: [], messages: [], models: [], agents: [], subtasks: [], approvals: [], artifacts: [], submeetings: [],
+}));
 // 临时外部项目目录
 const extraDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solo-extra-proj-'));
 
@@ -91,20 +107,7 @@ try {
   const ping = await api('GET', '/api/ping');
   check('GET /api/ping', ping.status === 200 && ping.data.ok === true);
   check('ping 返回局域网地址与本机回环地址', /^http:\/\/\d+\.\d+\.\d+\.\d+:\d+$/.test(ping.data.lan || '') && !/198\.1[89]\./.test(ping.data.lan || '') && /^http:\/\/127\.0\.0\.1:\d+$/.test(ping.data.local || ''), `${ping.data.lan} | ${ping.data.local}`);
-  // Trae 数据库直读：本机没有 Trae 库（或密钥失效）时，相关断言如实标 SKIP，保证换机/CI 跑出可信结果
-  const trae = await api('GET', '/api/trae-session');
-  const traeAvailable = trae.status === 200 && !!trae.data && trae.data.recordCount > 0;
-  if (traeAvailable) {
-    // 等待启动后异步加载的 Trae 会话完成（激活项目切到 Trae 工作区）
-    await waitFor(async () => {
-      const projects = await api('GET', '/api/projects');
-      return !!projects.data && !!projects.data.activeId && projects.data.activeId === trae.data.projectRoot;
-    });
-  } else {
-    skip('Trae 数据库直读相关 5 项', `本机不可用（HTTP ${trae.status} ${(trae.data && trae.data.error) || ''}）`);
-  }
-
-  // 项目：旧配置迁移 + Trae 工作区项目自动激活
+  // 项目：旧配置迁移为本地项目（已移除 Trae 数据库读取与自动激活）
   const projects = await api('GET', '/api/projects');
   if (typeof projects.data === 'string' || !projects.data || !projects.data.openIds) {
     console.log('DEBUG /api/projects:', JSON.stringify(projects).slice(0, 600));
@@ -112,34 +115,29 @@ try {
   }
   const activeId = projects.data.activeId;
   const openIds = projects.data.openIds;
-  if (traeAvailable) {
-    check('项目列表含迁移项目与 Trae 工作区项目', openIds.length >= 2 && openIds.some((id) => path.resolve(id).toLowerCase() === path.resolve(appRoot).toLowerCase()), JSON.stringify(openIds));
-    check('激活项目为 Trae 工作区', path.resolve(activeId) === path.resolve(trae.data.projectRoot), String(activeId));
-  } else {
-    check('项目列表含迁移项目（旧 project.json → 本地项目）', openIds.some((id) => path.resolve(id).toLowerCase() === path.resolve(appRoot).toLowerCase()), JSON.stringify(openIds));
-    check('无 Trae 时激活项目为迁移项目', path.resolve(activeId) === path.resolve(appRoot), String(activeId));
-  }
+  check('项目列表含迁移项目（旧 project.json → 本地项目）', openIds.some((id) => path.resolve(id).toLowerCase() === path.resolve(appRoot).toLowerCase()), JSON.stringify(openIds));
+  check('激活项目为迁移项目', path.resolve(activeId) === path.resolve(appRoot), String(activeId));
   check('项目实体不含 password 字段', projects.data.projects.every((item) => !('password' in item) && !('privateKeyPath' in item)));
 
-  if (traeAvailable) {
-    check('GET /api/trae-session 直读记录', trae.data.recordCount >= 30 && !!trae.data.dbFile, `records=${trae.data.recordCount} db=${trae.data.dbFile}`);
+  // 启动收口：上一进程残留的 running 假态必须被归一，否则发送框会误显【停止】
+  const bootSessions = await api('GET', '/api/sessions');
+  check('启动收口：残留 running 会话置 stopped 且无 running 会话', Array.isArray(bootSessions.data)
+    && bootSessions.data.some((item) => item.id === 'session-stale-boot' && item.status === 'stopped')
+    && !bootSessions.data.some((item) => item.status === 'running'),
+  JSON.stringify((bootSessions.data || []).map((item) => `${item.id}:${item.status}`)));
+  const bootMissions = await api('GET', `/api/missions?projectId=${encodeURIComponent(activeId)}`);
+  const staleMission = (bootMissions.data || []).find((item) => item.id === 'mission-stale-boot');
+  check('启动收口：残留 running 主卡片转 paused 并保留子任务断点', !!staleMission
+    && staleMission.status === 'paused'
+    && staleMission.pending === false
+    && staleMission.understandingPending === false
+    && staleMission.subtasks[0] && staleMission.subtasks[0].status === 'paused',
+  staleMission ? `${staleMission.status}/${staleMission.subtasks[0] && staleMission.subtasks[0].status}` : 'missing');
 
-    // 讨论按项目隔离 + 原始消息
-    const discussions = await api('GET', `/api/discussions?projectId=${encodeURIComponent(activeId)}`);
-    const traeDiscussion = discussions.data.find((item) => item.source === 'traeSession');
-    check('激活项目下存在 Trae 导入讨论', !!traeDiscussion, (discussions.data || []).map((d) => d.title).join(' | '));
-    if (traeDiscussion) {
-      const page = await api('GET', `/api/discussions/${traeDiscussion.id}/messages?limit=5000`);
-      check('Trae 讨论消息数 > 2000', page.data.total > 2000, `total=${page.data.total}`);
-      const hasReasoning = page.data.items.some((m) => m.meta && m.meta.tool === 'reasoning');
-      const hasUser = page.data.items.some((m) => m.role === 'user');
-      check('消息含用户原文与折叠思考步骤', hasUser && hasReasoning, `reasoning=${hasReasoning}`);
-      check('Trae 讨论归属激活项目', traeDiscussion.projectId === activeId);
-    }
-  } else {
-    const own = await api('GET', `/api/discussions?projectId=${encodeURIComponent(activeId)}`);
-    check('无 Trae 时仍有默认讨论可用', own.status === 200 && own.data.length >= 1, `count=${(own.data || []).length}`);
-  }
+  const own = await api('GET', `/api/discussions?projectId=${encodeURIComponent(activeId)}`);
+  check('激活项目下有默认讨论可用', own.status === 200 && own.data.length >= 1, `count=${(own.data || []).length}`);
+  const traeRoute = await api('GET', '/api/trae-session');
+  check('Trae 读取接口已移除（404）', traeRoute.status === 404, `status=${traeRoute.status}`);
 
   // 打开并切换外部本地项目
   const opened = await api('POST', '/api/projects/openLocal', { folder: extraDir });
@@ -154,8 +152,8 @@ try {
   check('写入文件', written.status === 200 && written.data.bytes > 0);
   const readBack = await api('GET', `/api/file?path=${encodeURIComponent(probeFile)}`);
   check('读取文件原文', readBack.data.content === 'hello 世界\n', JSON.stringify(readBack.data.content));
-  const outline = await api('GET', `/api/file/outline?path=${encodeURIComponent(path.join(appRoot, 'src', 'renderer', 'views', 'editorView.js'))}`);
-  check('大纲接口（含成员赋值修复后仍可用）', outline.status === 200 && outline.data.items.length > 0, `items=${outline.data.items.length}`);
+  const outline = await api('GET', `/api/file/outline?path=${encodeURIComponent(path.join(appRoot, 'src', 'renderer', 'views', 'EditorPane.vue'))}`);
+  check('大纲接口（Vue SFC 组件脚本可提取符号）', outline.status === 200 && outline.data.items.length > 0, `items=${outline.data.items.length}`);
 
   // 新项目讨论隔离
   const newDisc = await api('POST', '/api/discussions', { title: '隔离测试', projectId: opened.data.activeId });
@@ -235,6 +233,38 @@ try {
   check('模型连通性测试返回结构', tested.status === 200 && typeof tested.data.ok === 'boolean' && !!tested.data.message, tested.data.message);
   const removed = await api('POST', `/api/models/${saved.data.id}/delete`, {});
   check('删除模型', removed.status === 200 && removed.data.deleted === true);
+
+  // —— 发送框【停止】语义：clarifying 主卡片 pause → paused（断点态）→ resume 恢复澄清与问题包 ——
+  const pauseDisc = await api('POST', '/api/discussions', { title: '暂停探针', projectId: opened.data.activeId });
+  await api('POST', `/api/discussions/${pauseDisc.data.id}/messages`, { role: 'user', content: '做个记事本小工具' });
+  const pauseMissionRow = await waitValue(async () => {
+    const res = await api('GET', `/api/missions?projectId=${encodeURIComponent(opened.data.activeId)}`);
+    return (res.data || []).find((item) => item.discussionId === pauseDisc.data.id) || null;
+  }, 8000);
+  check('暂停探针：规则内核建卡并进入澄清', !!pauseMissionRow && pauseMissionRow.status === 'clarifying' && pauseMissionRow.clarify.questions.length >= 3,
+    pauseMissionRow && pauseMissionRow.status);
+  if (pauseMissionRow) {
+    const pausedRes = await api('POST', `/api/missions/${pauseMissionRow.id}/pause`, {});
+    check('手动停止：主卡片进入 paused 并记录 pausedFrom', pausedRes.status === 200
+      && pausedRes.data.status === 'paused' && pausedRes.data.pausedFrom === 'clarifying', pausedRes.data.status);
+    const resumedRes = await api('POST', `/api/missions/${pauseMissionRow.id}/resume`, {});
+    check('断点继续：无在执行子任务时恢复澄清态且问题包仍在', resumedRes.status === 200
+      && resumedRes.data.status === 'clarifying' && resumedRes.data.clarify.questions.length >= 3, resumedRes.data.status);
+  }
+
+  // —— 接入模型后首条消息不再被关键词门禁拦截（意图交给模型理解阶段；模型不可达时会回退规则问题包）——
+  const gateModel = await api('POST', '/api/models', { provider: 'custom', baseUrl: 'http://127.0.0.1:1/v1', apiKey: '', model: 'gate-test-model' });
+  await api('POST', `/api/models/${gateModel.data.id}/select`, {});
+  const gateDisc = await api('POST', '/api/discussions', { title: '模型门禁探针', projectId: opened.data.activeId });
+  await api('POST', `/api/discussions/${gateDisc.data.id}/messages`, { role: 'user', content: '今天天气真不错，适合出去走走' });
+  const gateMissionRow = await waitValue(async () => {
+    const res = await api('GET', `/api/missions?projectId=${encodeURIComponent(opened.data.activeId)}`);
+    return (res.data || []).find((item) => item.discussionId === gateDisc.data.id) || null;
+  }, 15000);
+  check('有可用模型时非需求关键词消息也建卡（不再走写死的规则拦截）', !!gateMissionRow && gateMissionRow.modelId === gateModel.data.id,
+    gateMissionRow ? `modelId=${gateMissionRow.modelId}` : '未建卡');
+  if (gateMissionRow) await api('POST', `/api/missions/${gateMissionRow.id}/cancel`, {}).catch(() => {});
+  await api('POST', `/api/models/${gateModel.data.id}/delete`, {});
 
   // 远程连接失败可读错误（127.0.0.1:1 拒绝连接）
   const remoteFail = await api('POST', '/api/projects/connectRemote', { host: '127.0.0.1', port: 1, user: 'nobody', authType: 'password', password: 'x', root: '.' });

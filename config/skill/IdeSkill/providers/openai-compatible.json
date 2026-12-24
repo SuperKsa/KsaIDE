@@ -1,0 +1,55 @@
+{
+  "id": "openai-compatible",
+  "label": "OpenAI 兼容协议（默认）",
+  "protocol": "openai-chat-completions",
+  "baseUrl": "https://api.openai.com/v1",
+  "endpoint": "/chat/completions",
+  "auth": {
+    "type": "bearer",
+    "header": "Authorization",
+    "prefix": "Bearer "
+  },
+  "request": {
+    "stream": true,
+    "streamOptions": { "includeUsage": true },
+    "toolChoice": "auto",
+    "parallelToolCalls": true,
+    "defaultHeaders": { "Content-Type": "application/json" }
+  },
+  "streamFormat": "sse",
+  "sse": {
+    "dataPrefix": "data:",
+    "doneMarker": "[DONE]",
+    "deltaPath": "choices[0].delta",
+    "contentField": "content",
+    "reasoningFields": ["reasoning_content", "reasoning"],
+    "toolCallField": "tool_calls",
+    "finishField": "choices[0].finish_reason",
+    "usageField": "usage"
+  },
+  "toolCall": {
+    "shape": "{ id, type:'function', function:{ name, arguments:'JSON 字符串' } }",
+    "streamDelta": "按 index 累积 id/function.name/function.arguments 分片，直到 finish_reason=tool_calls",
+    "resultMessage": "{ role:'tool', tool_call_id, content }"
+  },
+  "tokenUsage": {
+    "prompt": "usage.prompt_tokens",
+    "completion": "usage.completion_tokens",
+    "total": "usage.total_tokens"
+  },
+  "resilience": {
+    "timeoutMs": 300000,
+    "connectTimeoutMs": 15000,
+    "maxRetries": 1,
+    "retryOnStatus": [429, 500, 502, 503, 504],
+    "fallbackNonStream": true
+  },
+  "compatibility": {
+    "providers": ["openai", "deepseek", "qwen", "zhipu", "custom"],
+    "notes": [
+      "部分服务商不支持 stream_options，收到 400 时可去掉 stream_options 重试",
+      "部分推理模型以 reasoning_content 返回思维链，需与正式 content 分开累积",
+      "部分服务商 tool_calls 的 arguments 可能分片，需按 index 拼接后整体 JSON.parse"
+    ]
+  }
+}

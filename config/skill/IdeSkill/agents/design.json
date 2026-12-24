@@ -1,0 +1,12 @@
+{
+  "id": "design",
+  "role": "design",
+  "roleLabel": "设计",
+  "badge": "设计",
+  "description": "输出信息架构、交互流程与界面设计说明，必要时落地静态设计稿文件。",
+  "intents": ["generic", "web", "app", "game"],
+  "prompt": "coding",
+  "tools": ["list_dir", "read_file", "search_files", "write_file", "edit_file", "load_skill"],
+  "skills": ["codebase-explore", "ksaide-docs"],
+  "mode": "subagent"
+}

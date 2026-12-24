@@ -1,14 +1,15 @@
 // core-host 进程入口：装配事件总线、JSON 存储、项目域、任务编排、域服务与 lanServer
-const fs = require('node:fs');
 const { createEventBus } = require('./eventBus');
 const { createJsonStore } = require('./jsonStore');
 const { createProjectService } = require('./services/projectService');
 const { createTaskOrchestrator } = require('./taskOrchestrator');
 const { createDiscussionHub } = require('./services/discussionHub');
 const { createMissionHub } = require('./services/missionHub');
-const { createTraeDatabase } = require('./services/traeDatabase');
-const { createTraeSessionService } = require('./services/traeSessionService');
 const { createModelService } = require('./services/modelService');
+const { createSkillConfig } = require('./services/skillConfig');
+const { createLlmClient } = require('./services/llmClient');
+const { createToolHost } = require('./services/toolHost');
+const { createCodingEngine } = require('./services/codingEngine');
 const { createAgentRuntime } = require('./services/agentRuntime');
 const { createApprovalHub } = require('./services/approvalHub');
 const { createArtifactStore } = require('./services/artifactStore');
@@ -29,20 +30,22 @@ const discussionHub = createDiscussionHub({ store, eventBus, getActiveProjectId:
 
 // 域服务：全部经内核装配处接入，模块间不互引
 const fileService = createFileService({ eventBus });
-// 主卡片编排层：注入讨论室（消息/会议落库）与文件服务（会议/交付文档落真实文件）
-const missionHub = createMissionHub({ store, eventBus, discussionHub, fileService });
+// AI 配置与模型接入：IdeSkill 配置 → 模型适配器 → 工具宿主 → 编程引擎 → 主卡片编排
+const skillConfig = createSkillConfig();
+const modelService = createModelService({ store, eventBus });
+console.log(`[whitebox][core] IdeSkill 配置加载完成 version=${skillConfig.manifest.version} agents=${skillConfig.agents.length} skills=${skillConfig.skills.length} tools=${skillConfig.tools.length} protocol=${skillConfig.protocol}`);
+const llmClient = createLlmClient({ skillConfig });
 const outlineService = createOutlineService({ fileService });
 const gitService = createGitService({ root: fileService.rootPath() });
 const terminalHost = createTerminalHost({ eventBus, defaultCwd: fileService.rootPath() });
+const toolHost = createToolHost({ fileService, gitService, skillConfig });
+const engine = createCodingEngine({ skillConfig, llmClient, toolHost, modelService, fileService, eventBus });
+// 主卡片编排层：注入讨论室（消息/会议落库）、文件服务（文档落真实文件）与 AI 编程引擎
+const missionHub = createMissionHub({ store, eventBus, discussionHub, fileService, engine });
 const systemMonitor = createSystemMonitor();
 const agentRuntime = createAgentRuntime({ eventBus, orchestrator });
 const approvalHub = createApprovalHub({ eventBus, store });
 const artifactStore = createArtifactStore({ store, eventBus });
-const modelService = createModelService({ store, eventBus });
-
-// Trae 原始数据库直读（密钥在 traeDatabase/traeKey.js）→ 会话消息同步到讨论室
-const traeDatabase = createTraeDatabase();
-const traeSessionService = createTraeSessionService({ discussionHub, traeDatabase });
 
 let lanAddress = '';
 let localAddress = '';
@@ -94,7 +97,7 @@ eventBus.subscribe('lanListening', (info) => {
   console.log(`[core] coreReady lan=${lanAddress} local=${localAddress} pid=${process.pid}`);
 });
 
-// 启动顺序：项目初始化 + 存量讨论迁移 → 立即起 lanServer（首屏尽快可用）→ 稍后加载 Trae 原始库并同步会话
+// 启动顺序：项目初始化 + 存量讨论归位 → 残留运行态收口 → 起 lanServer（首屏尽快可用）
 projectService.initialize();
 applyProject(projectService.active());
 const defaultProjectId = projectService.defaultProjectId();
@@ -103,34 +106,14 @@ store.query('discussions', null, (rows) => {
     store.update('discussions', item.id, { projectId: defaultProjectId }, () => {});
   });
 });
-
-// Trae 原始库加载：延后到 lanServer 启动之后，避免读库/重建会话阻塞首屏
-const loadTraeSession = () => {
-  let traeProjectId = projectService.activeId();
-  let traeReady = false;
-  try {
-    const info = traeSessionService.database.readFromDb();
-    traeReady = true;
-    if (info.projectRoot && fs.existsSync(info.projectRoot)) {
-      const project = projectService.ensureLocal(info.projectRoot, { activate: true });
-      applyProject(project);
-      traeProjectId = project.id;
-    }
-  } catch (error) {
-    console.log(`[core] Trae 数据库暂不可读：${error.message}`);
-  }
-  const finish = (result) => {
-    console.log(`[core] traeSession 数据库${result.skipped ? '无变化' : '已加载'} records=${result.records || 0} turns=${result.turns || 0} files=${(result.files || []).length}`);
-  };
-  if (traeReady) traeSessionService.sync({ projectId: traeProjectId }, finish);
-  else finish({ skipped: true, records: 0, turns: 0, files: [] });
-};
+// 上次进程异常退出留下的 running/pending 假态统一收口（会话→stopped，主卡片→paused 保留断点）
+orchestrator.reconcileOnBoot();
+missionHub.reconcileOnBoot();
 
 // 首启不预置任何演示业务数据：无项目时项目域为空，界面走空态引导；有项目时只保证默认讨论
 discussionHub.ensureProjectDiscussion(projectService.activeId(), () => {
   startLanServer(eventBus, orchestrator, {
     fileService, outlineService, gitService, terminalHost, systemMonitor, discussionHub, missionHub,
-    agentRuntime, approvalHub, artifactStore, traeSessionService, modelService, projectService,
+    agentRuntime, approvalHub, artifactStore, modelService, projectService, skillConfig,
   });
-  setTimeout(loadTraeSession, 150);
 });

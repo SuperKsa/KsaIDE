@@ -9,8 +9,15 @@ const { parseHtml } = require('./htmlParser');
 const { parseMd } = require('./mdParser');
 const { parsePy } = require('./pyParser');
 
+// Vue 单文件组件：提取 <script> / <script setup> 块用 JS 解析器提取符号
+const parseVue = (source) => {
+  const match = String(source || '').match(/<script[^>]*>([\s\S]*?)<\/script>/i);
+  return match ? parseJs(match[1]) : [];
+};
+
 const parsers = {
   '.js': parseJs, '.jsx': parseJs, '.mjs': parseJs, '.cjs': parseJs, '.ts': parseJs, '.tsx': parseJs,
+  '.vue': parseVue,
   '.json': parseJson,
   '.css': parseCss,
   '.html': parseHtml,

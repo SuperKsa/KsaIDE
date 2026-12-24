@@ -3,7 +3,7 @@
 function createRoutes({ eventBus, orchestrator, services, corsHeaders, getLan, getLocal }) {
   const {
     fileService, outlineService, gitService, terminalHost, systemMonitor, discussionHub, missionHub,
-    agentRuntime, approvalHub, artifactStore, traeSessionService, modelService, projectService,
+    agentRuntime, approvalHub, artifactStore, modelService, projectService, skillConfig,
   } = services;
   const echo = (value) => value; // 编排层回调同步回传，直接把结果交还路由层
 
@@ -91,6 +91,11 @@ function createRoutes({ eventBus, orchestrator, services, corsHeaders, getLan, g
     post('/api/models/:id/delete', [], (body, params) => modelService.remove(params.id, echo)),
     post('/api/models/:id/toggle', [], (body, params) => modelService.toggle(params.id, echo)),
     post('/api/models/:id/test', [], (body, params) => modelService.test(params.id)),
+    post('/api/models/:id/select', [], (body, params) => modelService.select(params.id, echo)),
+
+    // —— IdeSkill 配置（AI 编程内核提示词/岗位/技能/工具/策略总览）——
+    get('/api/ide-skill', () => skillConfig.summary()),
+    get('/api/ide-skill/skill/:id', (ctx) => skillConfig.loadSkill(ctx.params.id)),
 
     // —— 文件（fileService）——
     get('/api/files', (ctx) => fileService.list(ctx.query.get('path'), echo)),
@@ -143,10 +148,6 @@ function createRoutes({ eventBus, orchestrator, services, corsHeaders, getLan, g
     // —— 系统监控（systemMonitor，1 秒粒度采样）——
     get('/api/system/monitor', () => systemMonitor.read(echo)),
 
-    // —— Trae 会话原始数据库（直读 SQLCipher 库，密钥在服务内）——
-    get('/api/trae-session', () => traeSessionService.describe()),
-    post('/api/trae-session/sync', [], () => traeSessionService.sync(echo)),
-
     // —— 讨论室（discussionHub）：按 projectId 隔离 ——
     get('/api/discussions', (ctx) => discussionHub.listDiscussions(echo, ctx.query.get('projectId') || null)),
     post('/api/discussions', ['title'], (body) => discussionHub.createDiscussion({ title: body.title, projectId: body.projectId }, echo)),
@@ -173,7 +174,7 @@ function createRoutes({ eventBus, orchestrator, services, corsHeaders, getLan, g
         if (!body || !body.content) return { code: 400, data: { error: '缺少字段: content' } };
         return {
           code: 200,
-          data: discussionHub.sendMessage({ discussionId: params.id, role: body.role, speaker: body.speaker, content: body.content, reEditOf: body.reEditOf }, echo),
+          data: discussionHub.sendMessage({ discussionId: params.id, role: body.role, speaker: body.speaker, content: body.content, reEditOf: body.reEditOf, modelId: body.modelId }, echo),
         };
       },
     },
@@ -196,6 +197,9 @@ function createRoutes({ eventBus, orchestrator, services, corsHeaders, getLan, g
     post('/api/missions/:id/answer', ['questionId', 'answer'], (body, params) =>
       missionHub.answer(params.id, { questionId: body.questionId, answer: body.answer, source: body.source }, echo)),
     post('/api/missions/:id/cancel', [], (body, params) => missionHub.cancel(params.id, echo)),
+    post('/api/missions/:id/pause', [], (body, params) => missionHub.pause(params.id, echo)),
+    post('/api/missions/:id/resume', [], (body, params) => missionHub.resume(params.id, echo)),
+    post('/api/missions/:id/followups/cancel', [], (body, params) => missionHub.cancelFollowUps(params.id, echo)),
     post('/api/missions/:id/fork', [], (body, params) => missionHub.fork(params.id, echo)),
 
     // —— 多 Agent 并行运行时（agentRuntime）——

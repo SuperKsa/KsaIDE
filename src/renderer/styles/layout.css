@@ -561,6 +561,11 @@ input.msg-edit-input { height: 24px; resize: none; }
 .msg-user-bubble .msg-withdrawn-text { font-style: italic; color: #85858b; }
 .msg-user-bubble .msg-reditact { font-style: normal; }
 
+/* 普通 agent 消息（非主卡片步骤）：左对齐简洁文本块 */
+.msg-card--agent { padding: 4px 12px; }
+.msg-agent { max-width: 88%; color: var(--color-text-soft); font-size: 12px; line-height: 1.6; }
+.msg-agent-speaker { font-size: 11px; color: var(--color-text-dim); margin-bottom: 2px; }
+
 /* AI / 总监 / agent 消息块：左对齐、无大卡片边框 */
 .ai-card { padding: 8px 12px 9px; }
 .ai-head { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; min-width: 0; }

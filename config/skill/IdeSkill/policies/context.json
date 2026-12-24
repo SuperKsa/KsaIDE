@@ -1,0 +1,37 @@
+{
+  "description": "上下文预算与压缩策略，参考 OpenAI 兼容模型常见 200k 窗口与自动压缩阈值。",
+  "model": {
+    "defaultContextWindow": 200000,
+    "charPerToken": 3.5,
+    "reserveShare": 0.15,
+    "reserveMinTokens": 16000,
+    "maxOutputTokens": 8192,
+    "temperature": 0.3
+  },
+  "history": {
+    "keepRecentMessages": 12,
+    "toolResultMaxChars": 20000,
+    "singleFileReadDefaultLines": 400,
+    "singleFileReadMaxLines": 1200,
+    "discussionDigestLimit": 8
+  },
+  "compaction": {
+    "auto": true,
+    "background": false,
+    "triggerRatio": 0.8,
+    "keepRecentTokens": 15000,
+    "prompt": "compaction",
+    "summaryMaxChars": 12000,
+    "rules": [
+      "保留用户原始需求、确认结论、会议结论、执行安排",
+      "保留文件路径、关键契约、未解决错误",
+      "不提及摘要过程或上下文压缩",
+      "不编造工具结果或文件改动"
+    ]
+  },
+  "truncation": {
+    "toolOutputMiddleEllipsis": true,
+    "commandOutputKeepTailChars": 6000,
+    "searchResultMaxLines": 80
+  }
+}

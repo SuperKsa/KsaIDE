@@ -29,6 +29,23 @@ function createModelService({ store, eventBus }) {
     return found;
   };
 
+  // 当前选中模型（持久化在 meta 键 selectedModelId，重启后仍生效）
+  let selectedId = '';
+  store.get('selectedModelId', (value) => { selectedId = value || ''; });
+
+  // 解析可用模型：指定 id 优先（需启用）→ 已选模型 → 第一个启用模型 → null
+  function resolve(modelId) {
+    const rows = all();
+    const enabled = rows.filter((item) => item.enabled !== false);
+    if (modelId) {
+      const picked = rows.find((item) => item.id === modelId);
+      if (picked) return picked;
+    }
+    const selected = enabled.find((item) => item.id === selectedId);
+    if (selected) return selected;
+    return enabled[0] || null;
+  }
+
   // 清洗入参：只收白名单字段，id 缺省新建；enabled 缺省 true
   function normalize(input, existing) {
     const provider = providers[input.provider] ? input.provider : 'custom';
@@ -88,6 +105,17 @@ function createModelService({ store, eventBus }) {
       eventBus.publish('modelChanged', stored);
       return cb(stored);
     },
+
+    // 选中默认模型：写 meta 键，供 AI 引擎解析；删除/停用后 resolve 自动回退
+    select(id, cb) {
+      mustFind(id);
+      selectedId = id;
+      store.set('selectedModelId', id, echo);
+      eventBus.publish('modelChanged', { id, selected: true });
+      return cb({ id, selected: true });
+    },
+
+    resolve,
 
     // 连通性测试：向服务商 /models 发起真实请求（10 秒超时），返回 { ok, status, ms, message }
     async test(id) {

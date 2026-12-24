@@ -18,10 +18,10 @@ const service = createOutlineService({ fileService: fakeFileService });
 const outline = (file) => service.outline(file, (value) => value);
 
 const cases = [
-  [path.join(root, 'src/renderer/ui/tabRow.js'), ['ui.createTabRow', 'animateFlip']],
-  [path.join(root, 'src/renderer/views/editorView.js'), ['languageByExt', 'views.createEditorView', 'themes', 'themeBg']],
-  [path.join(root, 'src/renderer/views/explorerPanel.js'), ['views.createExplorerPanel']],
-  [path.join(root, 'src/renderer/stores/appStore.js'), ['actions', 'selectors', 'store']],
+  [path.join(root, 'src/renderer/components/common/SoloTabRow.vue'), ['animateFlip', 'displayTabs', 'rootClasses']],
+  [path.join(root, 'src/renderer/views/EditorPane.vue'), ['languageByExt', 'themes', 'themeBg', 'hoverLanguages']],
+  [path.join(root, 'src/renderer/views/ExplorerPanel.vue'), ['onToggleExpand', 'toggleTitle', 'menuActions']],
+  [path.join(root, 'src/renderer/stores/appStore.js'), ['useAppStore', 'pickActiveTask']],
   [path.join(root, 'src/core/services/fileService/index.js'), ['createFileService', 'mediaTypes']],
   [path.join(root, 'package.json'), ['name', 'scripts', 'dependencies']],
   [path.join(root, 'src/renderer/styles/theme.css'), ['.solo-tab', '.solo-tab--active']],

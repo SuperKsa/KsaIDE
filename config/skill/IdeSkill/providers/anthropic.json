@@ -1,0 +1,25 @@
+{
+  "id": "anthropic",
+  "label": "Anthropic Messages 协议（预留适配）",
+  "protocol": "anthropic-messages",
+  "baseUrl": "https://api.anthropic.com/v1",
+  "endpoint": "/messages",
+  "auth": { "type": "header", "header": "x-api-key" },
+  "extraHeaders": { "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "false" },
+  "request": {
+    "stream": true,
+    "maxTokens": 8192,
+    "systemField": "system",
+    "toolsField": "tools",
+    "toolChoice": { "type": "auto" }
+  },
+  "streamFormat": "sse",
+  "sse": {
+    "events": ["content_block_delta", "content_block_start", "content_block_stop", "message_delta", "message_stop"],
+    "textDeltaField": "delta.text",
+    "toolInputDeltaField": "delta.partial_json",
+    "toolUseStartField": "content_block.type=tool_use"
+  },
+  "status": "planned",
+  "notes": "当前不作为默认实现；OpenAI 兼容适配器稳定后再接入 Anthropic 原生协议。"
+}

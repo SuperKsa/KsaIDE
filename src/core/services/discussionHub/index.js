@@ -106,6 +106,7 @@ function createDiscussionHub({ store, eventBus, getActiveProjectId = () => null 
       speaker: input.speaker,
       content: input.content,
       reEditOf: input.reEditOf,
+      meta: input.modelId ? { modelId: input.modelId } : null,
     });
     return cb({ message });
   }
@@ -334,12 +335,12 @@ function createDiscussionHub({ store, eventBus, getActiveProjectId = () => null 
     stopped: '会话已停止',
   };
 
-  // 活动落点：当前项目第一条 open 讨论，但跳过外部会话数据导入的讨论（不污染导入内容）
+  // 活动落点：当前项目第一条 open 讨论
   const activityTarget = () => {
     const projectId = getActiveProjectId();
     const open = openDiscussions();
     const own = projectId ? open.filter((item) => item.projectId === projectId) : open;
-    return own.find((item) => item.source !== 'traeSession') || own[0] || open[0];
+    return own[0] || open[0];
   };
 
   // 活动落库：没有任何讨论时（如首启 0 项目）直接跳过，活动条目只在有讨论流时才有落点
@@ -349,36 +350,6 @@ function createDiscussionHub({ store, eventBus, getActiveProjectId = () => null 
     const label = activityLabels[session.status] || `会话状态 ${session.status}`;
     const stored = insertMessage({ discussionId: target.id, role: 'agent', speaker: 'core', content: `${label} · 会话 ${session.id} · 目标：${session.goal}` });
     return cb(stored);
-  }
-
-  // 外部会话数据文件导入：按 source 定位讨论，内容指纹一致则跳过；否则整体重建消息并广播刷新
-  // projectId：所属项目（Trae 会话绑定其工作区项目）
-  function syncImportedDiscussion(input, cb) {
-    const existing = orderedDiscussions().find((item) => item.source === input.source);
-    const projectId = input.projectId || (existing && existing.projectId) || getActiveProjectId() || '';
-    if (existing && existing.sourceHash === input.hash && existing.projectId === projectId) {
-      return cb({ discussion: existing, turns: input.turns, skipped: true });
-    }
-    let discussion = existing;
-    if (!discussion) {
-      // order = -1：排在该项目首位，启动后即默认展示
-      discussion = store.insert('discussions', {
-        id: mkId('discussion'), title: input.title, status: 'open', summary: input.summary || '',
-        order: -1, source: input.source, projectId, createdAt: Date.now(),
-      }, echo);
-    }
-    const rows = input.messages.map((spec) => ({
-      id: mkId('msg'), discussionId: discussion.id, role: spec.role, speaker: spec.speaker || null,
-      content: spec.content, ts: spec.ts, status: 'sent', contextBudget: true, reEditOf: null, meta: spec.meta || null,
-    }));
-    // 重建已有讨论：旧消息整体替换为本次新消息，一次落盘（避免逐条写/两次全量写放大耗时）
-    if (existing) store.replaceMany('messages', (item) => item.discussionId === discussion.id, rows, echo);
-    else if (rows.length) store.insertMany('messages', rows, echo);
-    discussion = store.update('discussions', discussion.id, {
-      title: input.title, summary: input.summary || '', sourceHash: input.hash, sourceFiles: input.files || [], projectId,
-    }, echo);
-    eventBus.publish('discussionCreated', discussion);
-    return cb({ discussion, turns: input.turns, skipped: false });
   }
 
   // Agent 执行步骤完成落默认讨论消息（精修：步骤持久化展示，content 为「标题 · 细节」，meta 带步骤元信息）
@@ -416,7 +387,7 @@ function createDiscussionHub({ store, eventBus, getActiveProjectId = () => null 
     sendMessage, withdrawMessage, reEditMessage, listMessages,
     appendAgentMessage, recordUserMessage, getDiscussion,
     convene, speak, pause, resume, conclude, listSubmeetings, getSubmeeting,
-    digest, logSessionActivity, logAgentStep, syncImportedDiscussion, seed, ensureProjectDiscussion,
+    digest, logSessionActivity, logAgentStep, seed, ensureProjectDiscussion,
   };
 }
 

@@ -185,10 +185,25 @@ function createTaskOrchestrator({ store, eventBus }) {
   function listSessions(cb) { return cb(all('sessions')); }
   function listAgents(cb) { return cb(all('agents')); }
 
+  // 启动收口：上一进程残留的 running/pending 会话与任务不可能仍在执行，直接置 stopped。
+  // 只落库不发事件——避免 sessionStateChanged 订阅把“停止”当作活动写进讨论流；渲染层首屏 REST 回读即真值
+  function reconcileOnBoot() {
+    all('sessions').forEach((session) => {
+      if (session.status === 'running' || session.status === 'pending') {
+        store.update('sessions', session.id, { status: 'stopped', updatedAt: Date.now() }, echo);
+      }
+    });
+    all('tasks').forEach((task) => {
+      if (task.status === 'running' || task.status === 'pending') {
+        store.update('tasks', task.id, { status: 'stopped', updatedAt: Date.now() }, echo);
+      }
+    });
+  }
+
   return {
     createTask, createSession, startSession, pauseSession, resumeSession, stopSession, failSession,
     createSubtask, advanceSubtask, createAgent, markTaskRunning, markTaskStopped,
-    listTasks, getTask, listSessions, listAgents,
+    listTasks, getTask, listSessions, listAgents, reconcileOnBoot,
   };
 }
 
