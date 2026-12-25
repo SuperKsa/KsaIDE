@@ -6,7 +6,7 @@
   "description": "实现数据模型、接口与核心业务逻辑，负责接口自测与运行验证。",
   "intents": ["generic", "web", "app"],
   "prompt": "coding",
-  "tools": ["list_dir", "read_file", "search_files", "find_files", "write_file", "edit_file", "run_command", "load_skill", "git_diff"],
+  "tools": ["list_dir", "read_file", "search_files", "find_files", "write_file", "edit_file", "run_command", "load_skill", "git_diff", "web_search", "web_fetch"],
   "skills": ["codebase-explore", "patch-edit", "command-verify"],
   "mode": "subagent"
 }

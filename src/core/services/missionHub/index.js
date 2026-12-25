@@ -4,12 +4,34 @@
 // 边界：本服务是产品编排层；讨论/会议/消息落库经 discussionHub，项目文件经 fileService 落真实文档
 const path = require('node:path');
 const policy = require('./clarifyPolicy');
-const {
-  decorateMission, normalizeSteps, buildFallbackPlan, cleanConclusion, formatClock, formatDateTime,
-} = require('./view');
+const { decorateMission, normalizeSteps, cleanConclusion, formatClock } = require('./view');
+const { buildFallbackPlan, normalizePlan, validatePlanItems, sanitizePlanDependencies } = require('./plan');
+const { buildRuleUnderstanding } = require('./understandingText');
+const { createRoleResolver } = require('./roles');
+const { createCompletion } = require('./completion');
+const { createSubChat } = require('./subchat');
+const { createExecution } = require('./execution');
+const { parseUnderstanding, parseRefresh, parseMeetingFraming, parseMeetingOpening, parseMeetingSpeech, parseMeetingConclusion, parseMeetingReply, parseChatReply, parsePlan, parseReview, parseSubChatReply } = require('./markdownProtocol');
+const { createMessageRetry } = require('./messageRetry');
+const { createMeetingChat } = require('./meetingChat');
+const { buildMeetingMinutes, meetingDocPath: meetingDocRelativePath } = require('./meetingMinutes');
+const { uniqueMissionDataDir, relocateMissionDir, remapDocPaths, remapSinglePath } = require('./dataDir');
+const { buildPlanDocument } = require('./planDoc');
+const { createStreamHub } = require('./stream');
 
 function createMissionHub({ store, eventBus, discussionHub, fileService, engine = null }) {
   const echo = (value) => value;
+  // AI 流式输出通道：各阶段通过 makeStream(...) 打开流并把模型增量推给渲染层
+  const streamHub = createStreamHub({ eventBus });
+  const makeStream = (missionId, streamId, scope, targetId = '', extraMeta = {}) => streamHub.createSource(missionId, streamId, scope, targetId, extraMeta);
+  const resolveRole = createRoleResolver(engine);
+  // 执行岗位：配置中存在则直接用；未知岗位保留展示名，借具备读写与命令能力的前端身份执行（动态岗位 Skill 落地后按其 Skill 执行）
+  const agentIdForRole = (role) => {
+    const resolved = resolveRole(role);
+    if (engine && engine.getAgent(resolved.role)) return resolved.role;
+    if (engine && engine.getAgent('frontend')) return 'frontend';
+    return resolved.role;
+  };
   let seq = 0;
   // 时间戳 + 进程内序号：重启后也不与已落盘 id 撞号
   const mkId = (prefix) => `${prefix}-${Date.now().toString(36)}-${seq++}`;
@@ -81,6 +103,20 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
     return updated;
   };
 
+  // 产品总监在主沟通区发言：不带 missionId，主沟通区可见（理解完成/理解更新/对话判断的回应都经这里上屏）
+  function directorSay(target, content, kind = 'directorReply') {
+    const text = String(content || '').trim();
+    const discussionId = target && (target.discussionId || target.id);
+    if (!discussionId || !text) return null;
+    return discussionHub.appendAgentMessage({
+      discussionId,
+      role: 'agent',
+      speaker: '产品总监',
+      content: text,
+      meta: { kind },
+    });
+  }
+
   const emptyStats = () => ({ fileCount: 0, files: 0, additions: 0, deletions: 0, durationMs: 0, tokens: 0 });
 
   // —— 模型解析与用量累计 ——
@@ -101,22 +137,6 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
   const safeName = (name) => String(name).replace(/[\\/:*?"<>|\s]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || '任务';
   const basenameOf = (file) => String(file).split(/[\\/]/).pop();
 
-  // 旧交付文档路径：项目根/doc/solo-missions/<任务>/<文件>.md
-  const docPath = (project, ...segments) => {
-    if (project.kind === 'remote') return [project.root, 'doc', 'solo-missions', ...segments].join('/');
-    return path.join(project.root, 'doc', 'solo-missions', ...segments);
-  };
-
-  // 项目内相对路径归一化（展示/文档按钮用正斜杠）
-  const relativeToProject = (project, abs) => {
-    if (!project || !abs) return abs;
-    if (project.kind === 'remote') {
-      const root = String(project.root).replace(/\/+$/, '');
-      return abs.startsWith(`${root}/`) ? abs.slice(root.length + 1) : abs;
-    }
-    return path.relative(path.resolve(project.root), abs).split(path.sep).join('/');
-  };
-
   // 真实写文件并统计行数（fileService 内部已包快照与远程 base64 传输）
   const writeProjectFile = async (project, absFile, content) => {
     await new Promise((resolve, reject) => {
@@ -128,13 +148,6 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
       }
     });
     return { path: absFile, additions: content.split('\n').length, deletions: 0 };
-  };
-
-  const writeDoc = async (project, relativeSegments, content) => {
-    if (!project || !project.root) return null;
-    const file = docPath(project, ...relativeSegments);
-    const written = await writeProjectFile(project, file, content);
-    return { name: relativeSegments[relativeSegments.length - 1], path: file, additions: written.additions, deletions: 0, content };
   };
 
   // 读取项目内文本文件（相对路径），供总监复核核对真实文档内容，避免只依据旧摘要误判
@@ -154,7 +167,7 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
     });
   };
 
-  // 写 .ksaIDE 长文文档：路径固定为项目根相对路径（如 .ksaIDE/需求理解.md）
+  // 写项目内长文文档：路径为项目根相对路径（如 .ksaIDE/Data/{讨论}/{任务}/需求计划.md）
   const writeKsaDoc = async (project, relativePath, content) => {
     if (!project || !project.root) return null;
     const segments = relativePath.split('/');
@@ -175,30 +188,80 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
     return [...map.values()];
   };
 
-  // 模型输出的岗位名可能为英文别名或中文，统一映射到 IdeSkill 中存在的岗位 id
-  const roleAliasMap = {
-    designer: 'design', ui: 'design', ux: 'design', 设计: 'design', 设计师: 'design', 建模: 'design',
-    dev: 'frontend', developer: 'frontend', engineer: 'frontend', 前端: 'frontend', 前端开发: 'frontend',
-    server: 'backend', api: 'backend', 后端: 'backend', 后端开发: 'backend', 服务端: 'backend', 架构师: 'backend',
-    test: 'testing', qa: 'testing', 测试: 'testing', 测试工程师: 'testing',
-    env: 'environment', devops: 'environment', 环境: 'environment', 部署: 'environment',
-    research: 'research', 调研: 'research', 产品: 'research', 产品经理: 'research',
+  // —— 任务数据目录（.ksaIDE/Data/{讨论名}/{任务名}/）与白盒 需求计划.md ——
+  const planDocPathOf = (dataDir) => `${dataDir}/需求计划.md`;
+  const textHash = (text) => {
+    let hash = 5381;
+    const value = String(text || '');
+    for (let index = 0; index < value.length; index += 1) hash = ((hash * 33) ^ value.charCodeAt(index)) >>> 0;
+    return hash.toString(16);
   };
-  function canonicalRole(role) {
-    const key = String(role || '').trim();
-    const lower = key.toLowerCase();
-    if (engine && engine.getAgent(lower)) return lower;
-    if (engine && engine.getAgent(key)) return key;
-    if (roleAliasMap[lower]) return roleAliasMap[lower];
-    if (roleAliasMap[key]) return roleAliasMap[key];
-    if (/design|设计|ui|ux/i.test(key)) return 'design';
-    if (/front|前端/i.test(key)) return 'frontend';
-    if (/back|server|api|后端|服务/i.test(key)) return 'backend';
-    if (/test|qa|测试/i.test(key)) return 'testing';
-    if (/env|deploy|环境|部署/i.test(key)) return 'environment';
-    if (/research|调研|产品/i.test(key)) return 'research';
-    return 'frontend';
+
+  // 标题变化时同步重命名任务目录、迁移文件并修正文档引用（任务创建后目录随标题自动同步）
+  function titleRenamePatch(current, newTitle) {
+    const title = String(newTitle || '').trim().slice(0, 30);
+    if (!title || title === current.title) return {};
+    const toDir = uniqueMissionDataDir(all('missions'), title, discussionTitle(current.discussionId), current.id);
+    const patch = { title };
+    if (current.dataDir && toDir && current.dataDir !== toDir) {
+      relocateMissionDir(fileService.project(), current.dataDir, toDir);
+      patch.dataDir = toDir;
+      patch.documents = remapDocPaths(current.documents, current.dataDir, toDir);
+      patch.meetingDocPath = remapSinglePath(current.meetingDocPath, current.dataDir, toDir);
+      patch.planDocPath = planDocPathOf(toDir);
+    } else if (!current.dataDir && toDir) {
+      patch.dataDir = toDir;
+      patch.planDocPath = planDocPathOf(toDir);
+    }
+    return patch;
   }
+
+  // 读取白盒 需求计划.md（用户可能已手改；后续阶段/岗位执行前重读作为事实源）
+  async function readPlanDoc(mission) {
+    if (!mission) return '';
+    const relativePath = mission.planDocPath || (mission.dataDir ? planDocPathOf(mission.dataDir) : '');
+    if (!relativePath) return '';
+    const text = await readProjectText(fileService.project(), relativePath);
+    return String(text || '').trim();
+  }
+
+  // 同步白盒需求计划.md；若检测到用户手改（hash 与上次自动写入不一致）则保留用户版本，不自动覆盖
+  async function syncPlanDoc(missionOrId, { force = false } = {}) {
+    const id = typeof missionOrId === 'string' ? missionOrId : (missionOrId && missionOrId.id);
+    const current = id ? getMission(id) : null;
+    if (!current || !current.dataDir) return null;
+    const project = fileService.project();
+    if (!project || !project.root || project.kind === 'remote') return null;
+    const relativePath = current.planDocPath || planDocPathOf(current.dataDir);
+    const existing = await readProjectText(project, relativePath);
+    if (!force && existing && current.planDocHash && textHash(existing) !== current.planDocHash) {
+      console.log(`[whitebox][missionHub] 需求计划.md 已被用户修改，保留用户版本 mission=${current.id}`);
+      return { userEdited: true, path: relativePath };
+    }
+    const content = buildPlanDocument(current, { discussionTitle: discussionTitle(current.discussionId) });
+    const doc = await writeKsaDoc(project, relativePath, content);
+    if (!doc) return null;
+    const latest = getMission(current.id);
+    if (latest) {
+      const hash = textHash(content);
+      if (latest.planDocHash !== hash || latest.planDocPath !== relativePath || !(latest.documents || []).some((item) => item.path === relativePath)) {
+        commit(latest, { planDocHash: hash, planDocPath: relativePath, documents: mergeDocuments(latest.documents, [doc]) });
+      }
+    }
+    return { path: relativePath, content };
+  }
+
+  // 需求计划.md 同步防抖：步骤/追加等高频状态变化合并写入
+  const planSyncTimers = new Map();
+  const queuePlanSync = (missionId) => {
+    if (!missionId) return;
+    clearTimeout(planSyncTimers.get(missionId));
+    const timer = setTimeout(() => {
+      planSyncTimers.delete(missionId);
+      syncPlanDoc(missionId).catch((error) => console.warn('[missionHub] 需求计划.md 同步失败:', error.message));
+    }, 220);
+    planSyncTimers.set(missionId, timer);
+  };
 
   // 模型问题归一化：过滤空题、补齐 reply、限制数量与选项数
   function normalizeLlmQuestions(list) {
@@ -219,12 +282,21 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
     }).filter(Boolean);
   }
 
+  // 完成收口（文档归档 + 总监复核 + 结构化交付）拆到 completion.js，保持主状态机单文件可读
+  const { completeMission } = createCompletion({
+    engine, modelFor, usagePatch, fileService,
+    writeKsaDoc, readProjectText, mergeDocuments, safeName, basenameOf,
+    getMission, mustMission, commit, parseReview, readPlanDoc, syncPlanDoc, makeStream,
+  });
+
   // —— 创建主卡片（首条需求 / Fork 共用）——
   function createMission({ projectId, discussionId, text, intent = null, title = null, modelId = null }) {
-    const detectedIntent = intent || policy.detectIntent(text);
-    const missionTitle = title || policy.makeTitle(text);
     const now = Date.now();
     const model = modelFor(null, modelId);
+    // 模型路径不预置类型与标题规则：先用原文短句占位，标题与意图由总监在理解阶段生成
+    const provisionalTitle = String(text || '').trim().split(/\r?\n/)[0].slice(0, 24) || '新任务';
+    const detectedIntent = model ? (intent || 'generic') : (intent || policy.detectIntent(text));
+    const missionTitle = title || (model ? provisionalTitle : policy.makeTitle(text));
     // 模型模式：先不展示会被覆盖的规则问题，等待模型理解完成后再展示；失败时回退规则问题包
     const questions = model ? [] : policy.questionsFor(detectedIntent).map((question) => ({
       id: question.id, q: question.q, hint: question.hint, options: question.options.map((option) => ({ label: option.label, reply: option.reply || option.label })),
@@ -233,6 +305,7 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
     const brief = model
       ? `收到需求：${missionTitle}。我正在阅读项目并理解需求，稍后给出关键确认问题。`
       : `收到需求：${missionTitle}。我先拆分几个关键问题，和你逐步确认后安排对应岗位，先开会形成会议文档，再并行开发。`;
+    const dataDir = uniqueMissionDataDir(all('missions'), missionTitle, discussionTitle(discussionId));
     const mission = decorateMission({
       id: mkId('mission'),
       projectId: projectId || '',
@@ -243,7 +316,10 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
       brief,
       pending: !!model,
       understandingPending: !!model,
-      thinkingText: model ? '正在阅读项目目录并理解需求，设计关键确认问题…' : '',
+      thinkingText: '',
+      dataDir,
+      planDocPath: planDocPathOf(dataDir),
+      planDocHash: '',
       understanding: { label: '总监理解', lines: [brief] },
       documents: [],
       commandLog: [{ ts: now, content: text, kind: 'command' }],
@@ -259,7 +335,7 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
       summary: '',
       delivery: null,
       followUps: [],
-      followUpHint: '后续计划可拖动调整执行顺序；取消勾选表示暂不执行（文字变灰）；如还有补充计划，可在底部添加。',
+      followUpHint: '任务完成后，可把每条建议作为新指令启动；也可以拖动排序或在底部补充你自己的建议。',
       stats: emptyStats(),
       files: [],
       modelId: model ? model.id : '',
@@ -273,7 +349,9 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
     const stored = store.insert('missions', mission, echo);
     eventBus.publish('missionCreated', stored);
     eventBus.publish('missionUpdated', stored);
-    console.log(`[whitebox][missionHub] 创建主卡片 id=${stored.id} title=${stored.title} intent=${stored.intent} 问题数=${questions.length} model=${model ? model.id : '规则内核'}`);
+    // 立即落白盒 需求计划.md（含用户原话），后续阶段持续更新；用户手改后不自动覆盖
+    syncPlanDoc(stored).catch((error) => console.warn('[missionHub] 初始化需求计划.md 失败:', error.message));
+    console.log(`[whitebox][missionHub] 创建主卡片 id=${stored.id} title=${stored.title} intent=${stored.intent} 问题数=${questions.length} model=${model ? model.id : '规则内核'} 目录=${stored.dataDir}`);
     if (model) {
       kickoffUnderstanding(stored, text).catch((error) => {
         console.warn('[missionHub] 需求理解生成失败，回退规则内核:', error.message);
@@ -289,14 +367,28 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
     if (!engine || !model) return;
     const projectSummary = await engine.describeProject();
     const startLogCount = mission.commandLog ? mission.commandLog.length : 0;
+    const existingPlanDoc = await readPlanDoc(mission);
     const context = [
       '# 用户原始需求', text,
+      existingPlanDoc ? `# 需求计划.md（白盒事实源，用户可能已修改，请以此为准）\n${existingPlanDoc}` : '',
       '# 项目现状', projectSummary,
-      '请完成阶段一需求理解，只输出符合要求的 JSON。',
-    ].join('\n\n');
+      '请完成阶段一需求理解，只输出阶段一提示词规定的 Markdown 结构。',
+    ].filter(Boolean).join('\n\n');
     console.log(`[whitebox][missionHub] 需求理解阶段开始 mission=${mission.id} 项目摘要=${projectSummary.length}字`);
-    const result = await engine.stage({ stage: 'understanding', agentId: 'director', modelId: model.id, context, temperature: 0.25, maxTokens: 8192 });
-    if (!result || !result.data) return;
+    const stream = makeStream(mission.id, `understanding:${mission.id}`, 'understanding', mission.id);
+    stream.open();
+    let result;
+    try {
+      result = await engine.stage({ stage: 'understanding', agentId: 'director', modelId: model.id, context, temperature: 0.25, maxTokens: 8192, parse: parseUnderstanding, onEvent: (event) => stream.onEvent(event) });
+      stream.close();
+    } catch (error) {
+      stream.fail(error);
+      throw error;
+    }
+    if (!result || !result.data) {
+      fallbackUnderstanding(mission.id);
+      return;
+    }
     const data = result.data;
     const current = getMission(mission.id);
     if (!current || current.status !== 'clarifying') return;
@@ -304,9 +396,8 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
     const patch = {
       pending: false,
       understandingPending: false,
-      title: String(data.title || current.title).slice(0, 30),
-      intent: ['game', 'web', 'app', 'generic'].includes(data.intent) ? data.intent : current.intent,
-      thinkingText: '已结合项目现状阅读目录与关键文件，完成需求拆解与关键问题设计。',
+      thinkingText: '',
+      ...titleRenamePatch(current, data.title || current.title),
       ...usagePatch(current, result.usage),
     };
     const lines = data.understanding && Array.isArray(data.understanding.lines)
@@ -320,11 +411,8 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
       const questions = normalizeLlmQuestions(data.questions);
       patch.clarify = { index: 0, questions };
     }
-    if (typeof data.docMarkdown === 'string' && data.docMarkdown.trim()) {
-      const doc = await writeKsaDoc(fileService.project(), '.ksaIDE/需求理解.md', data.docMarkdown);
-      if (doc) patch.documents = mergeDocuments(current.documents, [doc]);
-    }
     const updated = commit(current, patch);
+    await syncPlanDoc(updated);
     console.log(`[whitebox][missionHub] 需求理解阶段完成 mission=${mission.id} 标题=${updated.title} 理解行数=${(patch.understanding ? patch.understanding.lines.length : 0)} 问题数=${updated.clarify.questions.length} tokens=${(result.usage && result.usage.total) || 0}`);
     // 等待期间用户补充了新需求：合并最新指令再理解一次，避免遗漏用户输入
     if (!answered && updated.clarify.questions.length && updated.commandLog.length > startLogCount) {
@@ -334,6 +422,8 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
         .catch((error) => { console.warn('[missionHub] 补充需求重新理解失败:', error.message); fallbackUnderstanding(updated.id); });
       return;
     }
+    // 理解完成后总监在主沟通区把理解与确认问题说出来，用户可直接在聊天区回答
+    directorSay(updated, data.reply, 'missionReply');
     if (!answered && updated.clarify.questions.length === 0) finishClarify(updated);
   }
 
@@ -359,54 +449,8 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
 
   // —— 总监理解实时更新：每次用户回答/补充后，把标题与【总监理解】同步到最新、更清晰的状态 ——
   const refreshSeq = new Map();
-
-  // 规则内核理解：按已确认问答与补充指令累积，保证无模型时理解也随沟通逐步清晰
-  function buildRuleUnderstanding(mission) {
-    const lines = [];
-    const first = mission.commandLog && mission.commandLog[0] ? mission.commandLog[0].content : mission.title;
-    if (first) lines.push(`要做的事：${String(first).slice(0, 56)}`);
-    (mission.clarify && mission.clarify.questions ? mission.clarify.questions : []).forEach((question) => {
-      if (!question.answer) return;
-      const title = String(question.q || '').replace(/[？?]\s*$/, '').slice(0, 24);
-      lines.push(`已确认「${title}」：${String(question.answer).slice(0, 48)}`);
-    });
-    (mission.commandLog || []).slice(1).forEach((item) => {
-      if (item && item.content) lines.push(`补充要求：${String(item.content).slice(0, 52)}`);
-    });
-    return lines.slice(0, 5);
-  }
-
-  function buildUnderstandingMarkdown(mission, lines) {
-    const qa = (mission.clarify && mission.clarify.questions) || [];
-    const rows = [
-      `# 需求理解 · ${mission.title}`,
-      '',
-      '## 一、原始需求',
-      '',
-      mission.commandLog && mission.commandLog[0] ? mission.commandLog[0].content : mission.title,
-      '',
-      '## 二、当前总监理解',
-      '',
-      ...lines.map((line) => `- ${line}`),
-      '',
-      '## 三、需求确认记录',
-      '',
-    ];
-    if (qa.length) {
-      qa.forEach((question) => {
-        rows.push(`- **${question.q}**`);
-        rows.push(`  - 确认：${question.answer || '（待确认）'}`);
-      });
-    } else {
-      rows.push('（待确认）');
-    }
-    const supplements = (mission.commandLog || []).slice(1).map((item) => item.content).filter(Boolean);
-    if (supplements.length) {
-      rows.push('', '## 四、用户补充', '', ...supplements.map((text) => `- ${text}`));
-    }
-    rows.push('');
-    return rows.join('\n');
-  }
+  // 理解重新生成并发序号：用户编辑保存会递增该序号，使在途重生结果作废，避免覆盖用户手改
+  const regenSeq = new Map();
 
   function hasUnanswered(mission) {
     return (mission.clarify && mission.clarify.questions ? mission.clarify.questions : []).some((question) => !question.answer);
@@ -433,19 +477,30 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
       try {
         const projectSummary = await engine.describeProject();
         const qa = (mission.clarify.questions || [])
-          .map((question) => `Q：${question.q}\nA：${question.answer || '（待确认）'}`)
+          .map((question) => `Q：${question.q}\nA：${question.customAnswer || question.answer || '（待确认）'}`)
           .join('\n');
         const previous = mission.understanding && Array.isArray(mission.understanding.lines)
           ? mission.understanding.lines.map((line) => `- ${line}`).join('\n')
           : '';
+        const planDoc = await readPlanDoc(mission);
         const context = [
           '# 用户原始需求与补充指令', (mission.commandLog || []).map((item) => item.content).join('\n'),
           '# 已确认问答', qa || '（暂无）',
           '# 上一版标题与总监理解', `标题：${mission.title}\n${previous || '（无）'}`,
+          planDoc ? `# 需求计划.md（白盒事实源，用户可能已修改，请以此为准）\n${planDoc}` : '',
           '# 项目现状', projectSummary,
-          '请更新主卡片标题与总监理解，只输出符合要求的 JSON。',
-        ].join('\n\n');
-        const result = await engine.stage({ stage: 'refresh', agentId: 'director', modelId: model.id, context, temperature: 0.2, maxTokens: 4096 });
+          '请更新主卡片标题与总监理解，只输出阶段二提示词规定的 Markdown 结构。',
+        ].filter(Boolean).join('\n\n');
+        const stream = makeStream(missionId, `refresh:${missionId}`, 'refresh', missionId);
+        stream.open();
+        let result;
+        try {
+          result = await engine.stage({ stage: 'refresh', agentId: 'director', modelId: model.id, context, temperature: 0.2, maxTokens: 4096, parse: parseRefresh, onEvent: (event) => stream.onEvent(event) });
+          stream.close();
+        } catch (error) {
+          stream.fail(error);
+          throw error;
+        }
         if (refreshSeq.get(missionId) !== seq) return getMission(missionId);
         const latest = getMission(missionId);
         if (!latest || latest.status !== 'clarifying') return latest;
@@ -455,20 +510,23 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
           ? data.understanding.lines.map(String).map((line) => line.trim()).filter(Boolean).slice(0, 5)
           : [];
         const patch = { understandingPending: false, ...usagePatch(latest, result.usage) };
-        if (data.title) patch.title = String(data.title).trim().slice(0, 30);
+        if (data.title) Object.assign(patch, titleRenamePatch(latest, data.title));
         if (lines.length) {
           patch.understanding = { label: '总监理解', lines };
           patch.brief = lines.join(' ');
         }
-        if (typeof data.docMarkdown === 'string' && data.docMarkdown.trim()) {
-          const doc = await writeKsaDoc(fileService.project(), '.ksaIDE/需求理解.md', data.docMarkdown);
-          if (doc) patch.documents = mergeDocuments(latest.documents, [doc]);
+        // 用户补充/重述让原问题失效时，按刷新结果替换或清空澄清问题（清空后 settle 会自动进入会议）
+        const answered = (latest.clarify.questions || []).some((question) => question.answer);
+        if (!answered && Array.isArray(data.questions)) {
+          patch.clarify = { index: 0, questions: normalizeLlmQuestions(data.questions) };
         }
         if (refreshSeq.get(missionId) !== seq) return getMission(missionId);
         const current = getMission(missionId);
         if (!current || current.status !== 'clarifying') return current;
         const updated = commit(current, patch);
-        console.log(`[whitebox][missionHub] 总监理解更新完成 mission=${missionId} 标题=${updated.title} 行数=${lines.length} tokens=${(result.usage && result.usage.total) || 0}`);
+        await syncPlanDoc(updated);
+        console.log(`[whitebox][missionHub] 总监理解更新完成 mission=${missionId} 标题=${updated.title} 行数=${lines.length} 问题数=${updated.clarify.questions.length} tokens=${(result.usage && result.usage.total) || 0}`);
+        directorSay(updated, data.reply, 'missionReply');
         if (refreshSeq.get(missionId) === seq) settleUnderstanding(missionId);
         return updated;
       } catch (error) {
@@ -484,22 +542,202 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
       patch.understanding = { label: '总监理解', lines };
       patch.brief = lines.join(' ');
     }
-    const doc = await writeKsaDoc(fileService.project(), '.ksaIDE/需求理解.md', buildUnderstandingMarkdown(latest, lines.length ? lines : (latest.understanding.lines || [])));
-    if (doc) patch.documents = mergeDocuments(latest.documents, [doc]);
     if (refreshSeq.get(missionId) !== seq) return getMission(missionId);
     const current = getMission(missionId);
     if (!current || current.status !== 'clarifying') return current;
     const updated = commit(current, patch);
+    await syncPlanDoc(updated);
     console.log(`[whitebox][missionHub] 总监理解规则更新完成 mission=${missionId} 行数=${(lines || []).length}`);
     if (refreshSeq.get(missionId) === seq) settleUnderstanding(missionId);
     return updated;
+  }
+
+  // —— 对话判断：产品总监先用提示词判定“闲聊 / 追加 / 新任务”，并在追加/新任务时先输出理解复述 ——
+  const intakeChains = new Map();
+
+  // Markdown 协议解析：## 判断 / ## 回复 / ## 理解（列表）；兼容旧版 ## 意图 输出
+  function parseTriageMarkdown(content) {
+    const raw = String(content || '').replace(/\r\n/g, '\n');
+    const section = (name) => {
+      const match = raw.match(new RegExp(`##\\s*(?:${name})\\s*\\n([\\s\\S]*?)(?=\\n##\\s|$)`));
+      return match ? match[1].trim() : '';
+    };
+    const verdict = (section('判断') || section('意图')).split(/\r?\n/)[0].trim();
+    if (!verdict) throw new Error('对话判断缺少「## 判断」段');
+    const reply = section('回复');
+    const understanding = section('理解')
+      .split(/\r?\n/)
+      .map((line) => line.replace(/^[-*•]\s*/, '').trim())
+      .filter(Boolean)
+      .slice(0, 5);
+    const head = verdict.split(/\s+/)[0];
+    if (/闲聊|咨询|非任务/.test(head)) return { decision: 'chat', reply, understanding: [] };
+    if (/^回答|^答案/.test(head)) return { decision: 'answer', reply, understanding };
+    if (/追加|补充|修改|重述/.test(head)) return { decision: 'append', reply, understanding };
+    if (/新任务|任务/.test(head)) return { decision: 'task', reply, understanding };
+    throw new Error(`无法识别对话判断: ${verdict}`);
+  }
+
+  function buildIntakeContext(discussionId) {
+    const rows = all('messages')
+      .filter((item) => item.discussionId === discussionId)
+      .sort((a, b) => a.ts - b.ts)
+      .slice(-12)
+      .map((item) => {
+        const who = item.role === 'user' ? '用户' : (item.speaker || '产品总监');
+        return `${who}：${String(item.content || '').replace(/\s+/g, ' ').slice(0, 300)}`;
+      });
+    return rows.join('\n');
+  }
+
+  // 当前主卡片摘要：让总监区分“针对当前任务的追加”与“另起的全新任务”
+  function buildMissionContext(mission) {
+    if (!mission) return '';
+    const lines = mission.understanding && Array.isArray(mission.understanding.lines)
+      ? mission.understanding.lines.join('；')
+      : '';
+    const pendingQuestion = mission.status === 'clarifying'
+      ? (mission.clarify.questions || []).find((question) => !question.answer)
+      : null;
+    return [
+      `标题：${mission.title}`,
+      `状态：${mission.status}`,
+      lines ? `当前理解：${lines}` : '',
+      pendingQuestion
+        ? `待回答的澄清问题：${pendingQuestion.q}${pendingQuestion.hint ? `（提示：${pendingQuestion.hint}）` : ''}\n可选：${(pendingQuestion.options || []).map((option) => option.label).join(' / ') || '（开放回答）'}`
+        : '',
+      mission.meetingConclusion ? `会议结论：${mission.meetingConclusion}` : '',
+      mission.plan && (mission.plan.items || []).length
+        ? `工作安排：${mission.plan.items.map((item) => `${item.roleLabel || item.role} ${item.title}`).join('；')}`
+        : '',
+    ].filter(Boolean).join('\n');
+  }
+
+  async function handleIntake(discussion, text, meta, ts) {
+    // 队列串行执行：进入处理时重新取最新主卡片，避免连续多条消息各自建卡
+    const existed = all('missions')
+      .filter((item) => item.discussionId === discussion.id)
+      .sort((a, b) => b.updatedAt - a.updatedAt)[0] || null;
+    const model = modelFor(null, meta.modelId || null);
+    if (!engine || !model) {
+      if (!existed) {
+        if (policy.isRequirement(text)) createMission({ projectId: discussion.projectId || '', discussionId: discussion.id, text, modelId: meta.modelId || null });
+        return;
+      }
+      routeWithMission(existed, text, ts);
+      return;
+    }
+    let verdict = null;
+    try {
+      const missionContext = buildMissionContext(existed);
+      const context = [
+        '# 当前主卡片',
+        missionContext || '（当前对话还没有主卡片）',
+        '# 近期对话（最后一条是用户最新消息）',
+        buildIntakeContext(discussion.id) || `用户：${text}`,
+        '请完成对话判断，只输出规定的 Markdown。',
+      ].join('\n\n');
+      // 对话判断只暴露思考过程（协议 Markdown 正文不直接给用户看），避免展示“## 判断”这类中间格式
+      const triageStream = makeStream(existed ? existed.id : `discussion:${discussion.id}`, `triage:${discussion.id}`, 'chat', discussion.id, { speaker: '产品总监', waitingOnly: true });
+      triageStream.open();
+      let result;
+      try {
+        result = await engine.stageMarkdown({
+          stage: 'intake',
+          agentId: 'director',
+          modelId: model.id,
+          context,
+          temperature: 0,
+          maxTokens: 1536,
+          tools: ['web_search', 'web_fetch'],
+          onEvent: (event) => { if (event.type === 'reasoning') triageStream.onEvent(event); },
+        });
+        triageStream.close();
+      } catch (error) {
+        triageStream.fail(error);
+        throw error;
+      }
+      try {
+        verdict = parseTriageMarkdown(result && result.content);
+      } catch (error) {
+        // 小模型偶尔漏写 ## 判断 等协议标题：把原输出交回模型按提示修复一次，避免直接丢掉真实回答
+        console.log(`[whitebox][missionHub] 对话判断格式不符，按提示修复重试: ${error.message}`);
+        const repairContext = [
+          context,
+          `# 上一次输出（无法按约定解析：${error.message}）`,
+          String((result && result.content) || '').slice(0, 2000) || '（空）',
+          '请严格按对话判断提示词规定的 Markdown 结构（## 判断 / ## 回复，必要时 ## 理解）只输出修正后的完整结果，不要解释。',
+        ].join('\n\n');
+        const repaired = await engine.stageMarkdown({ stage: 'intake', agentId: 'director', modelId: model.id, context: repairContext, temperature: 0, maxTokens: 1024 });
+        verdict = parseTriageMarkdown(repaired && repaired.content);
+      }
+      console.log(`[whitebox][missionHub] 对话判断 discussion=${discussion.id} 判断=${verdict.decision} 当前主卡片=${existed ? `${existed.id}/${existed.status}` : '无'} 回复=${verdict.reply.slice(0, 60)} 理解行数=${verdict.understanding.length}`);
+    } catch (error) {
+      console.warn('[missionHub] 对话判断失败，回退规则兜底:', error.message);
+      if (existed) {
+        routeWithMission(existed, text, ts);
+        return;
+      }
+      if (policy.isRequirement(text)) {
+        createMission({ projectId: discussion.projectId || '', discussionId: discussion.id, text, modelId: meta.modelId || null, intent: 'generic' });
+      } else {
+        discussionHub.appendAgentMessage({
+          discussionId: discussion.id,
+          role: 'agent',
+          speaker: '产品总监',
+          content: '我在，想聊什么都可以；如果要我帮你做点什么，直接告诉我想做的东西就行。',
+          meta: { kind: 'intakeReply', fallback: true },
+        });
+      }
+      return;
+    }
+    if (verdict.decision === 'task') {
+      const created = createMission({ projectId: discussion.projectId || '', discussionId: discussion.id, text, modelId: meta.modelId || model.id, intent: 'generic' });
+      directorSay(created, verdict.reply, 'intakeReply');
+      return;
+    }
+    if (verdict.decision === 'answer' && existed && existed.status === 'clarifying') {
+      const question = existed.clarify.questions[existed.clarify.index];
+      if (question && !question.answer) {
+        applyAnswer(existed, question.id, text, 'composer', ts);
+        directorSay(existed, verdict.reply, 'intakeReply');
+        return;
+      }
+    }
+    if (verdict.decision === 'append' && existed) {
+      appendCommand(existed, text, ts, verdict.understanding);
+      directorSay(existed, verdict.reply, 'intakeReply');
+      return;
+    }
+    // 闲聊（或无主卡片却判为追加）：自然回复，不建卡也不改动任务
+    directorSay(existed || { discussionId: discussion.id }, verdict.reply || '你好，我在。想聊点什么，或者想让我帮你做什么？', 'intakeReply');
+  }
+
+  function scheduleIntake(discussion, text, meta, ts) {
+    const prev = intakeChains.get(discussion.id) || Promise.resolve();
+    const next = prev
+      .then(() => handleIntake(discussion, text, meta, ts))
+      .catch((error) => console.warn('[missionHub] 对话准入处理异常:', error.message));
+    intakeChains.set(discussion.id, next);
+    next.finally(() => { if (intakeChains.get(discussion.id) === next) intakeChains.delete(discussion.id); });
+  }
+
+  function routeWithMission(latest, text, ts) {
+    if (latest.status === 'clarifying') {
+      const question = latest.clarify.questions[latest.clarify.index];
+      if (question && !question.answer) {
+        applyAnswer(latest, question.id, text, 'composer', ts);
+        return;
+      }
+    }
+    appendCommand(latest, text, ts);
   }
 
   // —— 用户消息总入口（core 装配处订阅 messageSent）——
   function handleMessage(message) {
     if (!message || message.role !== 'user') return;
     const meta = message.meta || {};
-    if (meta.missionAnswer) return; // 卡片回答留痕不二次驱动
+    if (meta.missionAnswer || meta.subChat) return; // 卡片回答留痕与子沟通区消息不驱动主卡片编排
     const discussion = discussionHub.getDiscussion(message.discussionId);
     if (!discussion) return;
     const text = String(message.content || '').trim();
@@ -510,53 +748,69 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
       .sort((a, b) => b.updatedAt - a.updatedAt)[0] || null;
     console.log(`[whitebox][missionHub] 收到用户消息 discussion=${discussion.id} 文本=${text.slice(0, 80)} 当前主卡片=${latest ? `${latest.id}/${latest.status}` : '无'}`);
 
-    // 模型可用性在编排入口解析一次：有真实模型时，意图/需求判定交给模型理解阶段，不再被关键词门禁拦截
+    // 无模型：沿用规则内核兜底；有模型：澄清答题之外的每条消息都先由总监判断 闲聊/追加/新任务
     const modelAvailable = !!modelFor(null, meta.modelId || null);
-    if (policy.wantsNewCard(text)) {
-      createMission({ projectId, discussionId: discussion.id, text, modelId: meta.modelId || null });
-      return;
-    }
-    if (!latest) {
-      if (policy.wantsMeeting(text)) {
-        const mission = createMission({ projectId, discussionId: discussion.id, text, modelId: meta.modelId || null });
-        startMeeting(mission, text);
-        return;
-      }
-      // 无模型的规则内核下，闲聊不建卡（关键词门禁）；接入模型后首条实质消息一律建卡，由模型理解并拆解
-      if (modelAvailable || policy.isRequirement(text)) {
+    if (!modelAvailable) {
+      if (policy.wantsNewCard(text)) {
         createMission({ projectId, discussionId: discussion.id, text, modelId: meta.modelId || null });
-      }
-      return;
-    }
-    if (latest.status === 'clarifying') {
-      const question = latest.clarify.questions[latest.clarify.index];
-      if (question && !question.answer) {
-        applyAnswer(latest, question.id, text, 'composer', message.ts);
         return;
       }
+      if (!latest) {
+        if (policy.wantsMeeting(text)) {
+          const mission = createMission({ projectId, discussionId: discussion.id, text, modelId: meta.modelId || null });
+          startMeeting(mission, text);
+          return;
+        }
+        if (policy.isRequirement(text)) {
+          createMission({ projectId, discussionId: discussion.id, text, modelId: meta.modelId || null });
+        }
+        return;
+      }
+      routeWithMission(latest, text, message.ts);
+      return;
     }
-    appendCommand(latest, text, message.ts);
+    // 有模型：包括澄清期间在内的每条消息都先交给产品总监判断（回答当前问题 / 重述需求 / 闲聊 / 新任务）
+    scheduleIntake(discussion, text, meta, message.ts);
   }
 
-  // 追加指令：更新叙述与锚点；已结束卡片重开一轮“变更子任务”，让卡片继续演化
-  function appendCommand(mission, text, ts) {
+  // 追加指令：更新叙述与锚点；模型路径用总监给出的理解复述（understandingLines），并先刷新理解再继续推进
+  function appendCommand(mission, text, ts, understandingLines = null) {
     const commandLog = [...mission.commandLog, { ts, content: text, kind: 'command' }];
+    queuePlanSync(mission.id);
+    const lines = Array.isArray(understandingLines)
+      ? understandingLines.map((line) => String(line).trim()).filter(Boolean).slice(0, 10)
+      : [];
+    const fromModel = Array.isArray(understandingLines);
+    const understandingPatch = lines.length
+      ? {
+        understanding: { ...(mission.understanding || {}), label: '总监理解', lines },
+        brief: lines.join(' '),
+        understandingPending: false,
+      }
+      : {};
     const patch = {
       commandLog,
       anchorTs: ts,
-      brief: `${mission.brief}\n\n收到追加/变更指令：${text}。已纳入当前任务范围，岗位按新要求继续对齐。`,
+      ...understandingPatch,
+      // 规则兜底路径才使用 JS 拼接叙述；模型路径不得生成写死文案
+      ...(fromModel ? {} : { brief: `${mission.brief}\n\n收到追加/变更指令：${text}。已纳入当前任务范围，岗位按新要求继续对齐。` }),
     };
     if (mission.status === 'clarifying') {
       if (mission.pending) {
         // 初始理解请求仍在途：只追加指令，由 kickoffUnderstanding 合并后重新理解
-        commit(mission, { commandLog, anchorTs: ts });
+        commit(mission, { commandLog, anchorTs: ts, ...understandingPatch });
         return;
       }
-      const updated = commit(mission, { commandLog, anchorTs: ts, understandingPending: true });
+      const updated = commit(mission, { commandLog, anchorTs: ts, understandingPending: true, ...understandingPatch });
       refreshUnderstanding(updated.id).catch((error) => {
         console.warn('[missionHub] 补充指令理解更新失败:', error.message);
         settleUnderstanding(updated.id);
       });
+      return;
+    }
+    if (mission.status === 'planning') {
+      // 工作安排待确认时收到补充：纳入指令记录与最新理解，提示用户可直接调整框架后确认；不自动覆盖用户编辑
+      commit(mission, { commandLog, anchorTs: ts, ...understandingPatch, thinkingText: '补充要求已记录，可直接调整工作安排后确认执行。' });
       return;
     }
     if (mission.status === 'paused') {
@@ -572,13 +826,13 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
         role: 'frontend',
         roleLabel: '变更',
         badge: `变更-${changeCount}`,
-        title: `处理新指令：${policy.makeTitle(text)}`,
+        title: fromModel ? (lines[0] || String(text).trim()).slice(0, 24) : `处理新指令：${policy.makeTitle(text)}`,
         detail: text,
         status: 'pending',
         startedAt: 0,
         finishedAt: 0,
-        workCount: 3,
-        steps: normalizeSteps([
+        workCount: fromModel ? 0 : 3,
+        steps: fromModel ? [] : normalizeSteps([
           ['think', '理解变更', '分析新指令对原需求与任务的影响'],
           ['edit', '调整方案', '更新需求结论与岗位分工'],
           ['verify', '增量交付', '完成对应调整并补充总结'],
@@ -587,7 +841,8 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
       patch.status = 'running';
       patch.finishedAt = 0;
       patch.delivery = null;
-      patch.followUps = [];
+      // 不清空 followUps：用户可从“后续启动建议”连续启动多条，started 标记需保留；
+      // 列表仅由用户主动【清空】或下一次复核完成重新生成
       patch.startedAt = mission.startedAt || Date.now();
       patch.subtasks = [...(mission.subtasks || []), changeSubtask];
       const updated = commit(mission, patch);
@@ -626,6 +881,7 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
     const answeredIndex = questions.findIndex((question) => question.id === questionId);
     const index = Math.max(mission.clarify.index, answeredIndex + 1);
     const updated = commit(mission, { clarify: { index, questions }, anchorTs: ts, understandingPending: true });
+    queuePlanSync(updated.id);
     console.log(`[whitebox][missionHub] 记录澄清回答 mission=${updated.id} question=${questionId} index=${index}/${questions.length} 剩余未答=${questions.filter((q) => !q.answer).length}`);
     refreshUnderstanding(updated.id).catch((error) => {
       console.warn('[missionHub] 回答后理解更新失败:', error.message);
@@ -639,6 +895,7 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
     if (hasUnanswered(mission)) return;
     const brief = policy.summarizeBrief(mission);
     const updated = commit(mission, { brief, status: 'meeting', pending: false, understandingPending: false });
+    queuePlanSync(updated.id);
     console.log(`[whitebox][missionHub] 澄清完成进入会议 mission=${updated.id} 问答=${updated.clarify.questions.length}`);
     startMeeting(updated);
   }
@@ -682,70 +939,230 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
       commit(mission, {
         status: 'meeting',
         pending: false,
-        thinkingText: '正在由规则内核推进需求确认会议…',
+        thinkingText: '',
         meetingId: meeting.id,
         meetingStatus: meeting.status,
+        meetingTitle: meeting.title,
+        meetingRoles: meetingSpeakerRoles,
+        meetingLatest: null,
         roles: roleTemplates.map((item) => ({ code: item.role, label: item.roleLabel })),
       });
     });
   }
 
-  // 模型会议：convene(roles=[]) 不启模拟节拍，按真实发言写入 transcript 后 conclude
+  // 模型会议：召集 → 各岗位以自己的 Skill 身份独立发言（独立上下文）→ 产品总监汇总结论；不启规则节拍模拟
   async function runMeetingWithModel(missionId, modelId, agenda) {
     const mission = getMission(missionId);
     if (!mission || mission.status === 'cancelled') return;
+    const addUsage = (a, b) => ({
+      prompt: ((a && a.prompt) || 0) + ((b && b.prompt) || 0),
+      completion: ((a && a.completion) || 0) + ((b && b.completion) || 0),
+      total: ((a && a.total) || 0) + ((b && b.total) || 0),
+    });
     const projectSummary = await engine.describeProject();
-    const qa = mission.clarify.questions.map((question) => `Q：${question.q}\nA：${question.answer || '（未确认）'}`).join('\n');
-    const context = [
+    const original = mission.commandLog.map((item) => item.content).join('\n');
+    const qa = mission.clarify.questions.map((question) => `Q：${question.q}\nA：${question.customAnswer || question.answer || '（未确认）'}`).join('\n');
+    const planDoc = await readPlanDoc(mission);
+    const framingContext = [
       '# 任务标题', mission.title,
-      '# 原始需求', mission.commandLog.map((item) => item.content).join('\n'),
+      '# 原始需求', original,
       '# 需求确认记录', qa || '（无）',
+      planDoc ? `# 需求计划.md（白盒事实源，用户可能已修改，请以此为准）\n${planDoc}` : '',
       '# 项目现状', projectSummary,
-      '请主持需求确认会议，只输出符合要求的 JSON。',
-    ].join('\n\n');
-    const result = await engine.stage({ stage: 'meeting', agentId: 'director', modelId, context, temperature: 0.3, maxTokens: 8192 });
-    if (!result || !result.data) throw new Error('会议阶段未返回结果');
-    const data = result.data;
-    const utterances = (Array.isArray(data.utterances) ? data.utterances : [])
-      .filter((item) => item && item.content)
-      .map((item) => ({ speaker: String(item.speaker || '产品总监'), content: String(item.content) }));
-    const conclusion = cleanConclusion(data.conclusion) || '需求确认完成，按岗位分工推进。';
-    const roles = (Array.isArray(data.roles) ? data.roles : [])
-      .filter((item) => item && (item.code || item.label))
-      .map((item) => ({ code: String(item.code || item.label), label: String(item.label || item.code) }));
-
+      '请召集需求确认会议，只输出阶段三提示词规定的 Markdown 结构。',
+    ].filter(Boolean).join('\n\n');
+    const framingStream = makeStream(missionId, `mission:${missionId}:meeting`, 'mission', missionId, { speaker: '产品总监', label: '会议召集' });
+    framingStream.open();
+    let framingResult;
+    try {
+      framingResult = await engine.stage({ stage: 'meeting', agentId: 'director', modelId, context: framingContext, temperature: 0.3, maxTokens: 4096, parse: parseMeetingFraming, onEvent: (event) => framingStream.onEvent(event) });
+      framingStream.close();
+    } catch (error) {
+      framingStream.fail(error);
+      throw error;
+    }
+    if (!framingResult || !framingResult.data) throw new Error('会议召集未返回结果');
+    let totalUsage = framingResult.usage || {};
+    const framing = framingResult.data;
+    const rawSeats = framing.roles.length
+      ? framing.roles
+      : policy.rolesFor(mission.intent).map((item) => ({ code: item.role, label: item.roleLabel, topic: '' }));
+    const seats = rawSeats
+      .map((item) => {
+        const resolved = resolveRole(item.code || item.label);
+        return { role: resolved.role, label: resolved.roleLabel, topic: String(item.topic || '').trim() };
+      })
+      .filter((item) => item.label)
+      .filter((item, index, list) => list.findIndex((other) => other.label === item.label) === index)
+      .slice(0, 5);
+    const meetingTitle = String(framing.title || `需求确认会议 · ${mission.title}`).slice(0, 60);
+    const meetingAgenda = String(framing.agenda || agenda || '').trim();
     const meeting = await new Promise((resolve) => {
       discussionHub.convene({
         discussionId: mission.discussionId,
         kind: 'meeting',
-        title: String(data.title || `需求确认会议 · ${mission.title}`),
-        roles: [],
-        agenda,
+        title: meetingTitle,
+        roles: ['产品总监', ...seats.map((item) => item.label)],
+        agenda: meetingAgenda,
+        simulate: false,
       }, resolve);
     });
-    const updated = commit(mission, {
+    commit(getMission(missionId), {
       status: 'meeting',
+      pending: false,
       meetingId: meeting.id,
       meetingStatus: 'open',
-      meetingConclusion: conclusion,
-      meetingDocMarkdown: typeof data.docMarkdown === 'string' ? data.docMarkdown : '',
-      roles: roles.length ? roles : policy.rolesFor(mission.intent).map((item) => ({ code: item.role, label: item.roleLabel })),
-      ...usagePatch(mission, result.usage),
+      meetingTitle,
+      meetingRoles: ['产品总监', ...seats.map((item) => item.label)],
+      meetingLatest: null,
+      roles: seats.map((item) => ({ code: item.role, label: item.label })),
+      thinkingText: '',
     });
-    for (const item of utterances) {
-      await new Promise((resolve) => {
-        discussionHub.speak(meeting.id, { role: 'agent', speaker: item.speaker, content: item.content }, resolve);
+    const speak = (speaker, role, content) => new Promise((resolve) => {
+      discussionHub.speak(meeting.id, { role, speaker, content }, resolve);
+    });
+    const spoken = [];
+    // 会议开场：产品总监先介绍需求背景、已确认结论与本次会议重点，再请各岗位发言
+    const openingStream = makeStream(missionId, `meeting:${meeting.id}:opening`, 'meeting', meeting.id, { speaker: '产品总监' });
+    openingStream.open();
+    let opening = '';
+    try {
+      const openingContext = [
+        '# 会议', `会议标题：${meetingTitle}`, `会议议程：${meetingAgenda || '确认需求范围、方案与验收标准'}`,
+        '# 原始需求', original,
+        '# 需求确认记录', qa || '（无）',
+        planDoc ? `# 需求计划.md（白盒事实源，用户可能已修改，请以此为准）\n${planDoc}` : '',
+        '# 项目现状', projectSummary,
+        `# 参会岗位与议题\n${seats.map((item) => `- ${item.label}：${item.topic || '从本岗位视角给出方案建议、风险与待确认点'}`).join('\n')}`,
+        '请先向参会岗位说明需求背景与本次会议重点，只输出会议开场提示词规定的 Markdown 结构。',
+      ].filter(Boolean).join('\n\n');
+      const openingResult = await engine.stageMarkdown({
+        stage: 'meetingOpening',
+        agentId: 'director',
+        modelId,
+        context: openingContext,
+        temperature: 0.35,
+        maxTokens: 1024,
+        variables: { taskTitle: mission.title, meetingTitle },
+        onEvent: (event) => openingStream.onEvent(event),
       });
+      openingStream.close();
+      totalUsage = addUsage(totalUsage, openingResult && openingResult.usage);
+      opening = parseMeetingOpening(openingResult && openingResult.content).content;
+    } catch (error) {
+      openingStream.fail(error);
+      console.warn('[missionHub] 会议开场生成失败，使用需求背景兜底:', error.message);
+      opening = `本次会议围绕「${meetingTitle}」展开。\n\n原始需求：${String(original).slice(0, 180)}${meetingAgenda ? `\n\n会议议程：${String(meetingAgenda).slice(0, 240)}` : ''}\n\n请各岗位结合以上背景与各自议题依次发言。`;
     }
-    const current = getMission(updated.id);
-    if (!current || current.status === 'cancelled') return;
-    console.log(`[whitebox][missionHub] 会议阶段完成 mission=${updated.id} 发言=${utterances.length} 结论=${conclusion.slice(0, 80)}`);
+    if (opening) {
+      spoken.push({ speaker: '产品总监', content: opening });
+      await speak('产品总监', 'director', opening);
+    }
+    for (const seat of seats) {
+      const current = getMission(missionId);
+      if (!current || current.status === 'cancelled') return;
+      const agentId = agentIdForRole(seat.role);
+      const agentInfo = engine.getAgent(agentId);
+      const roleContext = [
+        '# 会议', `会议标题：${meetingTitle}`, `会议议题：${meetingAgenda || '按需求确认结论推进'}`,
+        '# 你的身份',
+        `岗位：${seat.label}（${seat.role}）`,
+        agentInfo && agentInfo.description ? `职责：${agentInfo.description}` : '职责：从本岗位视角评估需求与实施要点',
+        `本岗位本次要回答的问题：${seat.topic || '从本岗位视角给出方案建议、风险与待确认点'}`,
+        '# 原始需求', original,
+        '# 需求确认', qa || '（无）',
+        planDoc ? `# 需求计划.md（白盒事实源，用户可能已修改，请以此为准）\n${planDoc}` : '',
+        '# 项目现状', projectSummary,
+        spoken.length ? `# 会议已有发言\n${spoken.map((item) => `- ${item.speaker}：${String(item.content).replace(/\n/g, ' ')}`).join('\n')}` : '',
+        '请以本岗位身份发表意见，只输出阶段三·岗位参会发言提示词规定的 Markdown 结构。',
+      ].filter(Boolean).join('\n\n');
+      let content = '';
+      const speechStream = makeStream(missionId, `meeting:${meeting.id}:${seat.role}`, 'meeting', meeting.id, { speaker: seat.label });
+      speechStream.open();
+      try {
+        const result = await engine.stage({ stage: 'meetingRole', agentId, modelId, context: roleContext, temperature: 0.35, maxTokens: 1024, parse: parseMeetingSpeech, variables: { taskTitle: mission.title, roleLabel: seat.label, meetingTitle }, onEvent: (event) => speechStream.onEvent(event) });
+        totalUsage = addUsage(totalUsage, result.usage);
+        content = result.data.lines.join('\n');
+        speechStream.close();
+      } catch (error) {
+        speechStream.fail(error);
+        // 单个岗位发言失败不拖垮整场会议：记录简短的缺省意见，交由总监在结论中确认
+        console.warn(`[missionHub] 岗位参会发言失败 seat=${seat.role} error=${error.message}`);
+        content = `已了解需求与本岗位议题，具体方案在执行阶段结合项目现状确认。`;
+      }
+      spoken.push({ speaker: seat.label, content });
+      await speak(seat.label, 'agent', content);
+    }
+    const beforeConclude = getMission(missionId);
+    if (!beforeConclude || beforeConclude.status === 'cancelled') return;
+    const concludeContext = [
+      '# 会议', `会议标题：${meetingTitle}`, `会议议题：${meetingAgenda || '（需求确认）'}`,
+      '# 原始需求', original,
+      '# 需求确认', qa || '（无）',
+      planDoc ? `# 需求计划.md（白盒事实源，用户可能已修改，请以此为准）\n${planDoc}` : '',
+      '# 岗位发言记录', spoken.map((item) => `- ${item.speaker}：${String(item.content).replace(/\n/g, ' ')}`).join('\n'),
+      '请汇总会议结论与分工共识，只输出阶段三·会议结论汇总提示词规定的 Markdown 结构。',
+    ].filter(Boolean).join('\n\n');
+    const concludeStream = makeStream(missionId, `meeting:${meeting.id}:conclude`, 'meeting', meeting.id, { speaker: '产品总监' });
+    concludeStream.open();
+    let concludeResult;
+    try {
+      concludeResult = await engine.stage({ stage: 'meetingConclude', agentId: 'director', modelId, context: concludeContext, temperature: 0.2, maxTokens: 2048, parse: parseMeetingConclusion, onEvent: (event) => concludeStream.onEvent(event) });
+      concludeStream.close();
+    } catch (error) {
+      concludeStream.fail(error);
+      throw error;
+    }
+    totalUsage = addUsage(totalUsage, concludeResult.usage);
+    const conclusion = cleanConclusion(concludeResult.data.conclusion) || '需求确认完成，按岗位分工推进。';
+    const finalRoles = seats.map((item) => ({ code: item.role, label: item.label }));
+    // 会议纪要由运行时按真实发言与结论生成白盒记录，不依赖模型是否复述全文
+    const docMarkdown = buildMeetingMinutes({
+      title: meetingTitle, agenda: meetingAgenda, original, qa, spoken, conclusion,
+      takeaways: concludeResult.data.takeaways || [], roles: finalRoles, createdAt: meeting.createdAt,
+    });
+    await speak('产品总监', 'director', `会议结论：${conclusion}`);
+    const afterSpeak = getMission(missionId);
+    if (!afterSpeak || afterSpeak.status === 'cancelled') return;
+    commit(afterSpeak, {
+      meetingConclusion: conclusion,
+      meetingDocMarkdown: docMarkdown,
+      meetingStatus: 'open',
+      roles: finalRoles,
+      pending: false,
+      thinkingText: '会议已形成结论，正在归档会议纪要…',
+      ...usagePatch(afterSpeak, totalUsage),
+    });
+    console.log(`[whitebox][missionHub] 会议阶段完成 mission=${missionId} 参会=${finalRoles.map((item) => item.label).join('、')} 发言=${spoken.length + 1} 结论=${conclusion.slice(0, 80)} tokens=${totalUsage.total || 0}`);
     await new Promise((resolve) => {
       discussionHub.conclude(meeting.id, { conclusion }, resolve);
     });
   }
 
-  // 会议结束事件：落会议文档 → 制定执行安排 → 并行子任务
+  // 会议过程实时同步到主卡片：记录最新发言与会议状态，随 submeetingUpdated 刷新
+  eventBus.subscribe('submeetingUpdated', (submeeting) => {
+    if (!submeeting || !submeeting.id) return;
+    const mission = all('missions').find((item) => item.meetingId === submeeting.id);
+    if (!mission) return;
+    const transcript = submeeting.transcript || [];
+    const last = transcript.length ? transcript[transcript.length - 1] : null;
+    const latest = last ? {
+      id: last.id,
+      speaker: last.speaker || (last.role === 'user' ? '我' : (last.role === 'director' ? '产品总监' : '岗位')),
+      role: last.role || '',
+      content: String(last.content || '').replace(/\s+/g, ' ').trim().slice(0, 240),
+      ts: last.ts || 0,
+    } : null;
+    const prev = mission.meetingLatest || null;
+    const sameLatest = (!latest && !prev) || (latest && prev && latest.id === prev.id && latest.content === prev.content);
+    const patch = {};
+    if (!sameLatest) patch.meetingLatest = latest;
+    if (submeeting.status && mission.meetingStatus !== submeeting.status) patch.meetingStatus = submeeting.status;
+    if (submeeting.title && mission.meetingTitle !== submeeting.title) patch.meetingTitle = submeeting.title;
+    if (Object.keys(patch).length) commit(getMission(mission.id) || mission, patch);
+  });
+
+  // 会议结束事件：落会议文档 → 拟定工作安排（待用户确认）
   eventBus.subscribe('submeetingConcluded', (submeeting) => {
     const mission = all('missions').find((item) => item.meetingId === submeeting.id);
     if (!mission) return;
@@ -757,109 +1174,120 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
   async function handleMeetingConcluded(mission, submeeting) {
     const project = fileService.project();
     const meetingConclusion = cleanConclusion(mission.meetingConclusion || submeeting.conclusion);
+    const spoken = (submeeting.transcript || []).map((entry) => ({
+      speaker: entry.speaker || (entry.role === 'user' ? '我' : 'Agent'),
+      content: String(entry.content || '').trim(),
+    }));
+    const qa = (mission.clarify.questions || []).map((q) => `Q：${q.q}\nA：${q.customAnswer || q.answer || '（未逐项确认）'}`).join('\n\n') || '（无）';
+    const original = (mission.commandLog || []).map((entry) => entry.content).join('\n\n');
+    const meetingTitle = mission.meetingTitle || submeeting.title || `需求确认会议 · ${mission.title}`;
+    // 真实会议用运行时按发言生成的纪要；规则兜底会议在这里按 transcript 现成生成，统一落到按场分文件路径
+    const docMarkdown = mission.meetingDocMarkdown || buildMeetingMinutes({
+      title: meetingTitle,
+      agenda: submeeting.agenda || '',
+      original,
+      qa,
+      spoken,
+      conclusion: meetingConclusion,
+      takeaways: [],
+      roles: (mission.roles || []).length ? mission.roles : (submeeting.roles || []),
+      createdAt: submeeting.createdAt,
+    });
     let meetingDocPath = mission.meetingDocPath;
     let documents = mission.documents || [];
     if (project && project.root) {
-      if (mission.meetingDocMarkdown) {
-        const doc = await writeKsaDoc(project, '.ksaIDE/会议纪要.md', mission.meetingDocMarkdown);
-        if (doc) {
-          meetingDocPath = doc.path;
-          documents = mergeDocuments(documents, [doc]);
-        }
-      } else {
-        const transcript = (submeeting.transcript || [])
-          .map((entry) => `### ${entry.speaker || (entry.role === 'user' ? '我' : 'Agent')} · ${new Date(entry.ts).toLocaleString('zh-CN')}\n\n${entry.content}`)
-          .join('\n\n');
-        const content = [
-          `# 需求确认会议 · ${mission.title}`,
-          '',
-          `- 会议时间：${new Date(submeeting.createdAt).toLocaleString('zh-CN')} ~ ${new Date().toLocaleString('zh-CN')}`,
-          `- 参与岗位：${meetingSpeakerRoles.join('、')}`,
-          '',
-          '## 一、原始需求',
-          '',
-          mission.commandLog.map((entry) => entry.content).join('\n\n'),
-          '',
-          '## 二、需求确认记录',
-          '',
-          mission.clarify.questions.map((q) => `### ${q.q}\n\n- 提示：${q.hint || '—'}\n- 确认：${q.answer || '（未逐项确认）'}`).join('\n\n'),
-          '',
-          '## 三、会议发言记录',
-          '',
-          transcript,
-          '',
-          '## 四、会议结论',
-          '',
-          submeeting.conclusion || '会议已结束，按各岗位分工推进。',
-          '',
-        ].join('\n');
-        const doc = await writeDoc(project, [safeName(mission.title), '会议文档.md'], content);
-        if (doc) {
-          meetingDocPath = doc.path;
-          documents = mergeDocuments(documents, [{
-            name: '会议纪要.md',
-            path: relativeToProject(project, doc.path),
-            additions: doc.additions,
-          }]);
-        }
+      const dataDir = mission.dataDir || `.ksaIDE/Data/${safeName(discussionTitle(mission.discussionId) || '讨论')}/${safeName(mission.title)}`;
+      const doc = await writeKsaDoc(project, meetingDocRelativePath(meetingTitle, submeeting.createdAt, dataDir), docMarkdown);
+      if (doc) {
+        meetingDocPath = doc.path;
+        documents = mergeDocuments(documents, [doc]);
       }
     }
-    const updated = commit(mission, {
+    // 写文件期间任务可能被取消或更新：commit 前重取最新快照，避免旧快照覆盖状态
+    const latest = getMission(mission.id);
+    if (!latest || latest.status === 'cancelled') return;
+    const updated = commit(latest, {
       meetingStatus: 'ended',
       meetingDocPath,
       meetingConclusion,
-      documents,
+      documents: mergeDocuments(latest.documents, documents),
       pending: false,
-      thinkingText: '会议已形成纪要，正在制定执行安排与岗位分工…',
+      thinkingText: '会议已形成纪要，正在拟定工作安排供你确认…',
     });
+    queuePlanSync(updated.id);
     console.log(`[whitebox][missionHub] 会议收口 mission=${updated.id} 结论=${meetingConclusion.slice(0, 80)} 会议文档=${meetingDocPath || '无'} 已归档=${documents.length}份`);
     const model = modelFor(updated);
     if (engine && model) {
       prepareRunWithPlan(updated, model.id).catch((error) => {
-        console.warn('[missionHub] 执行安排生成失败，回退规则拆解:', error.message);
+        console.warn('[missionHub] 工作安排生成失败，回退规则框架:', error.message);
         const latest = getMission(mission.id);
-        if (latest && latest.status === 'meeting') startRun(latest);
+        if (latest && (latest.status === 'meeting' || latest.status === 'planning')) enterFallbackPlanning(latest);
       });
       return;
     }
-    startRun(updated);
+    enterFallbackPlanning(updated);
   }
 
-  // 执行安排阶段（LLM）：生成计划与岗位子任务；失败由调用方回退规则模板
+  // 工作安排阶段（LLM）：生成可编辑计划框架与岗位子任务草稿，落 planning 等用户确认，不自动执行
+  // 岗位合并：保留会议参会岗位与执行岗位的并集（不因后续计划只用到部分岗位而丢掉会议参与者，@ 岗位仍可回应）
+  function mergeMissionRoles(existing, items) {
+    const map = new Map();
+    const push = (code, label) => {
+      if (!code || code === 'director' || map.has(code)) return;
+      map.set(code, { code, label: label || code });
+    };
+    (existing || []).forEach((item) => {
+      if (!item) return;
+      if (typeof item === 'string') push(item, item);
+      else push(item.code || item.role, item.label || item.roleLabel);
+    });
+    (items || []).forEach((item) => {
+      if (!item) return;
+      if (typeof item === 'string') push(item, item);
+      else push(item.role, item.roleLabel || item.label);
+    });
+    return [...map.values()];
+  }
+
   async function prepareRunWithPlan(mission, modelId) {
     const projectSummary = await engine.describeProject();
+    const planDoc = await readPlanDoc(mission);
     const context = [
       '# 任务标题', mission.title,
       '# 原始需求', mission.commandLog.map((item) => item.content).join('\n'),
-      '# 需求确认', mission.clarify.questions.map((q) => `Q：${q.q}\nA：${q.answer || '（未确认）'}`).join('\n'),
+      '# 需求确认', mission.clarify.questions.map((q) => `Q：${q.q}\nA：${q.customAnswer || q.answer || '（未确认）'}`).join('\n'),
       '# 会议结论', mission.meetingConclusion || '（无）',
+      planDoc ? `# 需求计划.md（白盒事实源，用户可能已修改，请以此为准）\n${planDoc}` : '',
       '# 项目现状', projectSummary,
-      '请制定执行安排并拆解岗位子任务，只输出符合要求的 JSON。',
-    ].join('\n\n');
-    console.log(`[whitebox][missionHub] 执行安排阶段开始 mission=${mission.id} 项目摘要=${projectSummary.length}字`);
-    commit(getMission(mission.id), { pending: true, thinkingText: '正在制定执行安排与岗位分工…' });
-    const result = await engine.stage({ stage: 'plan', agentId: 'director', modelId, context, temperature: 0.25, maxTokens: 8192 });
-    if (!result || !result.data) throw new Error('执行安排未返回结果');
+      '请制定工作安排（每项含岗位与前置依赖）并拆解岗位任务草稿，只输出阶段四提示词规定的 Markdown 结构。',
+    ].filter(Boolean).join('\n\n');
+    console.log(`[whitebox][missionHub] 工作安排阶段开始 mission=${mission.id} 项目摘要=${projectSummary.length}字`);
+    commit(getMission(mission.id), { pending: true, thinkingText: '正在拟定工作安排与岗位分工…' });
+    const planStream = makeStream(mission.id, `mission:${mission.id}:plan`, 'mission', mission.id, { speaker: '产品总监', label: '工作安排' });
+    planStream.open();
+    let result;
+    try {
+      result = await engine.stage({ stage: 'plan', agentId: 'director', modelId, context, temperature: 0.25, maxTokens: 8192, parse: parsePlan, onEvent: (event) => planStream.onEvent(event) });
+      planStream.close();
+    } catch (error) {
+      planStream.fail(error);
+      throw error;
+    }
+    // 模型请求期间用户可能已取消/暂停：迟到结果必须作废，不能把任务写回 planning 复活
+    const latest = getMission(mission.id);
+    if (!latest || latest.status !== 'meeting') {
+      console.log(`[whitebox][missionHub] 工作安排结果作废：任务状态已变化 mission=${mission.id} status=${latest ? latest.status : 'missing'}`);
+      return;
+    }
+    if (!result || !result.data) throw new Error('工作安排未返回结果');
     const data = result.data;
-    const rawPlan = data.plan && typeof data.plan === 'object' ? data.plan : {};
-    const stages = (Array.isArray(rawPlan.stages) ? rawPlan.stages : []).map((stage) => ({
-      name: String(stage.name || '阶段'),
-      items: (Array.isArray(stage.items) ? stage.items : []).filter((item) => item && item.text).map((item) => ({
-        role: String(item.role || '岗位'),
-        text: String(item.text),
-      })),
-    })).filter((stage) => stage.items.length);
-    const plan = {
-      title: '执行安排',
-      overview: String(rawPlan.overview || ''),
-      stages: stages.length ? stages : buildFallbackPlan([]).stages,
-    };
     const llmSubtasks = (Array.isArray(data.subtasks) ? data.subtasks : []).filter((item) => item && (item.title || item.detail));
-    if (!llmSubtasks.length) throw new Error('执行安排未包含子任务');
+    if (!llmSubtasks.length) throw new Error('工作安排未包含岗位子任务草稿');
     const prepared = llmSubtasks.slice(0, 8).map((item) => {
-      const role = canonicalRole(item.role);
+      const resolvedRole = resolveRole(item.role || item.roleLabel);
+      const role = resolvedRole.role;
       const agent = engine.getAgent(role);
-      const roleLabel = String((agent && agent.roleLabel) || item.roleLabel || role || '开发');
+      const roleLabel = String((agent && agent.roleLabel) || item.roleLabel || resolvedRole.roleLabel || role || '执行');
       return {
         role,
         roleLabel,
@@ -872,324 +1300,157 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
       const used = list.slice(0, index).filter((other) => other.role === item.role).length;
       return { ...item, badge: item.badge && item.badge !== `${item.roleLabel}-1` ? item.badge : `${item.roleLabel}-${used + 1}` };
     });
+    // 草稿与计划项通过 draftId 关联：用户确认时把草稿的 steps/detail 合并进物化子任务
+    const planDrafts = prepared.map((item, index) => ({ ...item, draftId: `draft-${index + 1}` }));
+    const normalized = normalizePlan(data.plan, prepared, resolveRole) || buildFallbackPlan(prepared);
+    // 生成期净化非法依赖（自引用/未知/成环），避免用户无法在 UI 移除而卡死在 planning
+    const sanitizedItems = sanitizePlanDependencies(normalized.items, resolveRole);
+    const items = sanitizedItems.map((item, index) => {
+      const draft = planDrafts[index] || planDrafts.find((candidate) => candidate.role === item.role) || null;
+      return draft ? { ...item, draftId: draft.draftId } : item;
+    });
+    const plan = { title: '工作安排', overview: normalized.overview || '', items };
     const rolesLine = String(data.rolesLine || [...new Set(prepared.map((item) => item.roleLabel))].join('、'));
-    const updated = commit(mission, {
+    const updated = commit(latest, {
+      status: 'planning',
       plan,
+      planDrafts,
       rolesLine,
       pending: false,
-      thinkingText: '已结合项目现状完成需求拆解并制定执行安排，各岗位开始并行开发。',
-      roles: [...new Set(prepared.map((item) => item.role))].map((code) => ({
-        code,
-        label: (prepared.find((item) => item.role === code) || {}).roleLabel || code,
-      })),
-      ...usagePatch(mission, result.usage),
+      thinkingText: '工作安排已生成，可调整顺序、岗位与前置依赖；确认后开始执行。',
+      roles: mergeMissionRoles(latest.roles, prepared),
+      ...usagePatch(latest, result.usage),
     });
-    console.log(`[whitebox][missionHub] 执行安排阶段完成 mission=${updated.id} 阶段数=${plan.stages.length} 子任务=[${prepared.map((item) => `${item.badge}:${item.title}`).join(' | ')}]`);
-    startRun(updated, prepared);
+    queuePlanSync(updated.id);
+    console.log(`[whitebox][missionHub] 工作安排待确认 mission=${updated.id} 计划项=${items.length} 草稿=[${prepared.map((item) => `${item.badge}:${item.title}`).join(' | ')}]`);
   }
 
-  // —— 并行执行入口：优先模型路径，无模型走规则节拍 ——
-  function startRun(mission, preparedSubtasks = null) {
-    const templates = preparedSubtasks || policy.rolesFor(mission.intent);
-    const subtasks = templates.map((template) => ({
-      id: mkId('msub'),
-      role: template.role,
-      roleLabel: template.roleLabel,
-      badge: template.badge,
-      title: template.title,
-      detail: template.detail,
-      status: 'pending',
-      startedAt: 0,
-      finishedAt: 0,
-      workCount: (template.steps || []).length,
-      steps: normalizeSteps(template.steps),
-    }));
-    const startedAt = mission.startedAt || Date.now();
-    const withPlan = mission.plan ? {} : { plan: buildFallbackPlan(subtasks) };
-    const updated = commit(mission, { status: 'running', startedAt, subtasks, pending: false, ...withPlan });
+  // 规则内核/LLM 失败兜底：用岗位模板生成可确认工作安排并进入 planning，不自动执行
+  function enterFallbackPlanning(mission) {
+    const templates = policy.rolesFor(mission.intent);
+    const planDrafts = templates.map((template, index) => ({ ...template, draftId: `draft-${index + 1}` }));
+    const fallback = buildFallbackPlan(planDrafts);
+    const items = fallback.items.map((item, index) => (planDrafts[index] ? { ...item, draftId: planDrafts[index].draftId } : item));
+    const updated = commit(mission, {
+      status: 'planning',
+      plan: { ...fallback, items },
+      planDrafts,
+      roles: mergeMissionRoles(mission.roles, planDrafts),
+      pending: false,
+      thinkingText: '工作安排已生成，确认后开始执行。',
+    });
+    queuePlanSync(updated.id);
+    console.log(`[whitebox][missionHub] 规则工作安排待确认 mission=${mission.id} 计划项=${items.length}`);
+    return updated;
+  }
 
+  // 确认时把计划项物化为子任务：建立 planItemId→subId 映射与 dependsOnSubIds，合并草稿执行素材
+  function materializeSubtasks(mission) {
+    const items = (mission.plan && mission.plan.items) || [];
+    const drafts = mission.planDrafts || [];
+    const idMap = new Map();
+    const subtasks = items.map((item) => {
+      const id = mkId('msub');
+      idMap.set(item.id, id);
+      const draft = drafts.find((candidate) => candidate.draftId === item.draftId) || null;
+      // 用户确认前可能改过岗位/标题/细节/依赖：以计划项为准，草稿只补执行步骤与同角色徽标
+      const role = item.role || (draft && draft.role) || 'general';
+      const roleLabel = item.roleLabel || (draft && draft.roleLabel) || '岗位';
+      const reuseBadge = draft && draft.badge && draft.role === role;
+      return {
+        id,
+        planItemId: item.id,
+        dependsOnPlanIds: Array.isArray(item.dependsOn) ? item.dependsOn.slice() : [],
+        dependsOnSubIds: [],
+        role,
+        roleLabel,
+        badge: reuseBadge ? draft.badge : `${roleLabel}-1`,
+        title: item.title || (draft && draft.title) || '子任务',
+        detail: item.detail || (draft && draft.detail) || '',
+        status: 'pending',
+        startedAt: 0,
+        finishedAt: 0,
+        workCount: (draft && draft.steps ? draft.steps.length : 0),
+        steps: normalizeSteps((draft && draft.steps) || []),
+      };
+    });
+    subtasks.forEach((subtask) => {
+      subtask.dependsOnSubIds = subtask.dependsOnPlanIds
+        .map((planItemId) => idMap.get(planItemId))
+        .filter(Boolean);
+    });
+    // 用户可能把多项改为同一岗位：保证物化后的岗位徽标不重复
+    const usedBadges = new Set();
+    subtasks.forEach((subtask) => {
+      if (usedBadges.has(subtask.badge)) {
+        let index = 1;
+        while (usedBadges.has(`${subtask.roleLabel}-${index}`)) index += 1;
+        subtask.badge = `${subtask.roleLabel}-${index}`;
+      }
+      usedBadges.add(subtask.badge);
+    });
+    return subtasks;
+  }
+
+  // 用户确认工作安排：planning → running，物化子任务并启动依赖感知调度
+  function confirmPlan(missionId, cb) {
+    const mission = mustMission(missionId);
+    if (mission.status !== 'planning') fail(`当前状态（${mission.status}）不能确认工作安排`, 409);
+    const validation = validatePlanItems(mission.plan ? mission.plan.items : [], resolveRole);
+    if (!validation.ok) fail(validation.error, 400);
+    const plan = { title: '工作安排', overview: mission.plan.overview || '', items: validation.items };
+    const subtasks = materializeSubtasks({ ...mission, plan });
+    const startedAt = mission.startedAt || Date.now();
+    const updated = commit(mission, {
+      status: 'running',
+      plan,
+      planDrafts: [],
+      subtasks,
+      startedAt,
+      pending: false,
+      pausedFrom: '',
+      thinkingText: '工作安排已确认，各岗位按前置依赖与并发上限开始执行。',
+    });
     const roster = subtasks.map((item) => `${item.badge} ${item.title}`).join('；');
     discussionHub.appendAgentMessage({
       discussionId: mission.discussionId,
       role: 'director',
       speaker: '产品总监',
-      content: `需求已确认、会议已形成文档。现在安排岗位并行开发：${roster}。各子任务执行细节可在主卡片中展开查看，也与本对话流内容实时一致。`,
+      content: `工作安排已确认：${roster}。有前置依赖的岗位会在前序成果完成后启动，各子任务执行细节可在主卡片与任务看板中查看。`,
       meta: { missionId: mission.id, kind: 'missionKickoff' },
     });
-
-    const model = modelFor(updated);
-    console.log(`[whitebox][missionHub] 并行开发开始 mission=${updated.id} 子任务数=${subtasks.length} mode=${engine && model ? `模型(${model.model}) 并发2` : '规则内核'}`);
-    if (engine && model) {
-      // 模型路径：并发上限 2，避免多岗位同时请求导致限流
-      scheduleModelSubtasks(updated.id, subtasks.map((item) => item.id));
-      return;
-    }
-    subtasks.forEach((subtask, index) => {
-      trackTimer(updated.id, setTimeout(() => {
-        runSubtask(updated.id, subtask.id).catch((error) => console.warn('[missionHub] 子任务执行异常:', error.message));
-      }, 500 + index * 420));
-    });
+    queuePlanSync(updated.id);
+    console.log(`[whitebox][missionHub] 工作安排确认，开始调度 mission=${missionId} 子任务=${subtasks.length}`);
+    pumpSchedule(updated.id);
+    return cb(decorateMission(getMission(missionId), discussionTitle(mission.discussionId)));
   }
 
-  // 模型岗位队列：并发 2，任一任务暂停/取消后不再派发；断点恢复时只重排未完成子任务
-  function scheduleModelSubtasks(missionId, subtaskIds) {
-    const queue = subtaskIds.slice();
-    let stopped = false;
-    const worker = async () => {
-      while (queue.length) {
-        if (stopped) return;
-        const current = getMission(missionId);
-        if (!current || current.status === 'cancelled' || current.status === 'paused') { stopped = true; return; }
-        const next = queue.shift();
-        try {
-          await runSubtask(missionId, next);
-        } catch (error) {
-          console.warn('[missionHub] 岗位子任务执行异常:', error.message);
-        }
-        const after = getMission(missionId);
-        if (!after || after.status === 'cancelled') { stopped = true; return; }
-      }
+  // 保存工作安排编辑：仅 planning（或 paused 自 planning）可改；后端做 DAG 校验
+  function updatePlan(missionId, patch, cb) {
+    const mission = mustMission(missionId);
+    const editable = mission.status === 'planning'
+      || (mission.status === 'paused' && mission.pausedFrom === 'planning');
+    if (!editable) fail('工作安排仅在待确认阶段可编辑；执行中的变更请在对话区追加指令', 409);
+    if (patch.items !== undefined && !Array.isArray(patch.items)) fail('items 必须是数组', 400);
+    const sourceItems = Array.isArray(patch.items) ? patch.items : (mission.plan && mission.plan.items);
+    const validation = validatePlanItems(sourceItems, resolveRole);
+    if (!validation.ok) fail(validation.error, 400);
+    const plan = {
+      title: '工作安排',
+      overview: typeof patch.overview === 'string' ? patch.overview : (mission.plan && mission.plan.overview) || '',
+      items: validation.items,
     };
-    Promise.all(Array.from({ length: Math.min(2, Math.max(1, queue.length)) }, worker)).catch((error) => {
-      console.warn('[missionHub] 并行岗位执行异常:', error.message);
-    });
+    const updated = commit(mission, { plan });
+    queuePlanSync(updated.id);
+    return cb(decorateMission(updated, discussionTitle(mission.discussionId)));
   }
 
-  // 在途子任务去重：暂停恢复后新旧队列可能同时看到同一待执行子任务，确保只执行一次
-  const activeSubtasks = new Set();
-
-  async function runSubtask(missionId, subtaskId) {
-    const key = `${missionId}:${subtaskId}`;
-    if (activeSubtasks.has(key)) return;
-    let mission = getMission(missionId);
-    if (!mission || mission.status === 'cancelled') return;
-    const subtask = mission.subtasks.find((item) => item.id === subtaskId);
-    if (!subtask || subtask.status !== 'pending') return;
-    activeSubtasks.add(key);
-    try {
-      const model = modelFor(mission);
-      if (engine && model) {
-        await runSubtaskWithModel(missionId, subtaskId, model.id);
-        return;
-      }
-      await runSubtaskFallback(missionId, subtaskId);
-    } finally {
-      activeSubtasks.delete(key);
-    }
-  }
-
-  // 规则内核子任务：按模板步骤节拍推进，落步骤消息到讨论流
-  async function runSubtaskFallback(missionId, subtaskId) {
-    let mission = getMission(missionId);
-    if (!mission || mission.status === 'cancelled') return;
-    const subtask = mission.subtasks.find((item) => item.id === subtaskId);
-    markSubtask(missionId, subtaskId, { status: 'running', startedAt: Date.now() });
-    for (const step of subtask.steps || []) {
-      await wait(520, missionId);
-      mission = getMission(missionId);
-      if (!mission || mission.status === 'cancelled') return;
-      discussionHub.appendAgentMessage({
-        discussionId: mission.discussionId,
-        role: 'agent',
-        speaker: subtask.roleLabel,
-        content: `${step.title} · ${step.detail}`,
-        meta: { missionId, missionSubtaskId: subtaskId, stepKind: step.kind, status: 'done', agentRole: subtask.role },
-      });
-    }
-    await wait(260, missionId);
-    mission = getMission(missionId);
-    if (!mission || mission.status === 'cancelled') return;
-    const fresh = mission.subtasks.find((item) => item.id === subtaskId);
-    markSubtask(missionId, subtaskId, { status: 'done', finishedAt: Date.now(), workCount: (fresh && fresh.steps.length) || 1 });
-    const latest = getMission(missionId);
-    if (latest && latest.subtasks.every((item) => item.status === 'done')) completeMission(missionId);
-  }
-
-  // 模型内核子任务：真实多轮工具循环；网络/模型中断自动重试，多次失败保留断点并可继续，不存在“受阻”终态
-  const SUBTASK_MAX_ATTEMPTS = 3;
-  const SUBTASK_RETRY_DELAYS = [1500, 4000, 8000];
-
-  function buildSubtaskContext(latest, freshSubtask, projectSummary, checkpointSteps) {
-    const qa = (latest.clarify.questions || []).map((q) => `Q：${q.q}\nA：${q.answer || '（未确认）'}`).join('\n');
-    const checkpoint = (checkpointSteps || []).length
-      ? `# 断点记录（上次执行已完成以下步骤，请在此基础上继续，不要重复已完成动作）\n${(checkpointSteps || []).slice(-12).map((step, index) => `${index + 1}. ${step.title}：${String(step.detail || '').slice(0, 120)}`).join('\n')}`
-      : '';
-    return [
-      '# 子任务执行',
-      `主卡片标题：${latest.title}`,
-      `原始需求：${latest.commandLog.map((item) => item.content).join('\n')}`,
-      `需求确认：\n${qa || '（无）'}`,
-      `会议结论：${latest.meetingConclusion || '（无）'}`,
-      `执行安排概览：${latest.plan ? `${latest.plan.overview || ''}\n${(latest.plan.stages || []).map((stage) => `${stage.name}：${(stage.items || []).map((it) => `【${it.role}】${it.text}`).join('；')}`).join('\n')}` : '（无）'}`,
-      `你的岗位：${freshSubtask.roleLabel}（${freshSubtask.role}）`,
-      `子任务标题：${freshSubtask.title}`,
-      `任务说明：${freshSubtask.detail || '无'}`,
-      `已归档文档：${(latest.documents || []).map((doc) => doc.path).join('、') || '（无）'}`,
-      `项目现状：\n${projectSummary}`,
-      checkpoint,
-      '请使用可用工具直接完成任务，把长文档写入 .ksaIDE/，最后调用 finish（或输出最终 JSON）提交结构化结果。只负责本岗位范围。',
-    ].filter(Boolean).join('\n\n');
-  }
-
-  async function runSubtaskWithModel(missionId, subtaskId, modelId) {
-    const mission = getMission(missionId);
-    if (!mission || mission.status === 'cancelled') return;
-    const subtask = mission.subtasks.find((item) => item.id === subtaskId);
-    if (!subtask) return;
-    // 首次执行清空计划模板步骤；断点恢复时保留上次已执行步骤，从断点继续
-    const resuming = !!subtask.resumeFromCheckpoint;
-    markSubtask(missionId, subtaskId, {
-      status: 'running',
-      startedAt: subtask.startedAt || Date.now(),
-      pausedReason: '',
-      resultStatus: '',
-      resumeFromCheckpoint: false,
-      steps: resuming ? (subtask.steps || []) : [],
-      workCount: resuming ? (subtask.steps || []).length : 0,
-    });
-    const onStep = (step) => {
-      const current = getMission(missionId);
-      if (!current || current.status === 'cancelled') return;
-      const sub = current.subtasks.find((item) => item.id === subtaskId);
-      if (!sub) return;
-      console.log(`[whitebox][missionHub] 岗位步骤 subtask=${subtaskId} kind=${step.kind} title=${step.title} detail=${String(step.detail || '').slice(0, 120)}`);
-      const record = {
-        kind: step.kind,
-        title: step.title,
-        detail: step.detail,
-        time: formatClock(step.ts || Date.now()),
-        isError: !!step.isError,
-      };
-      const steps = [...(sub.steps || []), record];
-      const patchSubtasks = current.subtasks.map((item) => (
-        item.id === subtaskId ? { ...item, steps, workCount: steps.length } : item
-      ));
-      commit(current, { subtasks: patchSubtasks });
-      if (step.tool !== 'finish') {
-        discussionHub.appendAgentMessage({
-          discussionId: current.discussionId,
-          role: 'agent',
-          speaker: sub.roleLabel,
-          content: `${record.title} · ${record.detail}`,
-          meta: { missionId, missionSubtaskId: subtaskId, stepKind: record.kind, status: 'done', agentRole: sub.role },
-        });
-      }
-    };
-
-    console.log(`[whitebox][missionHub] 岗位子任务开始 mission=${missionId} subtask=${subtaskId} role=${subtask.role} title=${subtask.title}`);
-    let loopResult = null;
-    let lastError = '';
-    for (let attempt = 1; attempt <= SUBTASK_MAX_ATTEMPTS; attempt += 1) {
-      const before = getMission(missionId);
-      if (!before || before.status === 'cancelled' || before.status === 'paused') return;
-      const freshSubtask = before.subtasks.find((item) => item.id === subtaskId) || subtask;
-      const projectSummary = await engine.describeProject();
-      const context = buildSubtaskContext(before, freshSubtask, projectSummary, freshSubtask.steps || []);
-      if (attempt > 1) {
-        console.log(`[whitebox][missionHub] 岗位子任务第 ${attempt} 次尝试（从断点继续） subtask=${subtaskId} 已有步骤=${(freshSubtask.steps || []).length}`);
-      }
-      const controller = new AbortController();
-      trackAbort(missionId, controller);
-      try {
-        loopResult = await engine.runAgentLoop({
-          agentId: engine.getAgent(freshSubtask.role) ? freshSubtask.role : canonicalRole(freshSubtask.role),
-          stage: 'coding',
-          modelId,
-          context,
-          onStep,
-          signal: controller.signal,
-        });
-        if (loopResult && loopResult.result) { lastError = ''; break; }
-        lastError = '模型未返回结果';
-      } catch (error) {
-        const after = getMission(missionId);
-        if (!after || after.status === 'cancelled') return;
-        // 用户手动停止：pause() 已写好断点态，立即终止重试，不能被失败重试逻辑覆盖
-        if (after.status === 'paused') return;
-        lastError = error.message || String(error);
-        console.warn(`[whitebox][missionHub] 岗位子任务第 ${attempt} 次执行失败: ${lastError}`);
-      } finally {
-        untrackAbort(missionId, controller);
-      }
-      if (attempt < SUBTASK_MAX_ATTEMPTS) {
-        const delay = SUBTASK_RETRY_DELAYS[attempt - 1] || 4000;
-        const current = getMission(missionId);
-        if (current && current.status !== 'cancelled') {
-          commit(current, { thinkingText: `连接中断，${Math.round(delay / 1000)} 秒后从断点自动重试（第 ${attempt + 1}/${SUBTASK_MAX_ATTEMPTS} 次）…` });
-        }
-        await new Promise((resolve) => { setTimeout(resolve, delay); });
-      }
-    }
-
-    const current = getMission(missionId);
-    if (!current || current.status === 'cancelled') return;
-    // 手动停止：保留 pause() 写入的 paused 断点与步骤，不走失败暂停/自动恢复
-    if (current.status === 'paused') return;
-    const sub = current.subtasks.find((item) => item.id === subtaskId);
-    if (!sub) return;
-
-    if (!loopResult) {
-      // 多次连接失败：保留断点并暂停任务，稍后自动/手动从断点继续（不结束为受阻）
-      const patchSubtasks = current.subtasks.map((item) => (
-        item.id === subtaskId ? { ...item, status: 'paused', pausedReason: lastError || '模型连接中断', resultStatus: '' } : item
-      ));
-      commit(current, {
-        status: 'paused',
-        pending: false,
-        thinkingText: `模型连接中断（${lastError || '网络异常'}），已保留断点进度 ${(sub.steps || []).length} 步；恢复连接后会自动继续，也可点击【继续执行】。`,
-        subtasks: patchSubtasks,
-      });
-      console.log(`[whitebox][missionHub] 岗位子任务连接中断，保留断点暂停 subtask=${subtaskId} 步骤=${(sub.steps || []).length} 原因=${lastError}`);
-      scheduleAutoResume(missionId);
-      return;
-    }
-
-    const result = loopResult.result || {};
-    const summaryText = String(result.summary || '').trim() || '岗位任务执行完成';
-    const remaining = Array.isArray(result.remaining) ? result.remaining.map(String).filter(Boolean) : [];
-    const usageLines = Array.isArray(result.usage) ? result.usage.map(String).filter(Boolean) : [];
-    const changed = loopResult.changed || [];
-    const documents = Array.isArray(result.documents)
-      ? result.documents.filter((doc) => doc && doc.path).map((doc) => ({
-        name: String(doc.name || basenameOf(doc.path)),
-        path: String(doc.path).replace(/\\/g, '/'),
-      }))
-      : [];
-    if (summaryText) {
-      discussionHub.appendAgentMessage({
-        discussionId: current.discussionId,
-        role: 'agent',
-        speaker: sub.roleLabel,
-        content: `任务完成 · ${summaryText}`,
-        meta: { missionId, missionSubtaskId: subtaskId, stepKind: 'verify', status: 'done', agentRole: sub.role },
-      });
-    }
-    const patchSubtasks = current.subtasks.map((item) => (
-      item.id === subtaskId
-        ? {
-          ...item,
-          status: 'done',
-          finishedAt: Date.now(),
-          workCount: (item.steps || []).length,
-          resultSummary: summaryText,
-          resultStatus: 'done',
-          changed,
-          documents,
-          usage: usageLines,
-          remaining,
-          notes: String(result.notes || ''),
-          pausedReason: '',
-        }
-        : item
-    ));
-    const updated = commit(current, {
-      subtasks: patchSubtasks,
-      documents: mergeDocuments(current.documents, documents),
-      ...usagePatch(current, loopResult.usage),
-    });
-    console.log(`[whitebox][missionHub] 岗位子任务完成 subtask=${subtaskId} 步骤数=${(sub.steps || []).length} 改动=${changed.length} 摘要=${summaryText.slice(0, 100)}`);
-    if (updated.subtasks.every((item) => item.status === 'done')) await completeMission(missionId);
-  }
+  // 岗位调度与执行拆到 execution.js，保持主状态机单文件可读
+  const { pumpSchedule, runSubtask } = createExecution({
+    all, engine, modelFor, commit, getMission, discussionHub, formatClock, agentIdForRole,
+    wait, trackTimer, trackAbort, untrackAbort, scheduleAutoResume, completeMission, markSubtask,
+    usagePatch, mergeDocuments, basenameOf, readPlanDoc, queuePlanSync, makeStream,
+  });
 
   // 自动断点恢复：暂停后定时探测并恢复，用户取消任务或手动继续时清理
   const autoResumeTimers = new Map();
@@ -1229,6 +1490,11 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
         startMeeting(getMission(mission.id));
         return cb(decorateMission(getMission(missionId), discussionTitle(mission.discussionId)));
       }
+      if (mission.pausedFrom === 'planning') {
+        // 工作安排待确认时被停止：原样回到 planning，计划与草稿不丢，等待用户确认
+        const restoredPlan = commit(mission, { status: 'planning', pausedFrom: '', pending: false });
+        return cb(decorateMission(restoredPlan, discussionTitle(restoredPlan.discussionId)));
+      }
       const existedQuestions = (mission.clarify && mission.clarify.questions) || [];
       const restorePatch = { status: 'clarifying', pausedFrom: '', pending: false, understandingPending: false };
       if (!existedQuestions.length) {
@@ -1248,17 +1514,9 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
       pending: false,
       thinkingText: '已恢复断点，继续执行未完成的子任务…',
     });
-    const model = modelFor(updated);
     console.log(`[whitebox][missionHub] 断点继续 mission=${missionId} 待执行=${waiting.map((item) => item.badge).join('、')}`);
-    if (engine && model) {
-      scheduleModelSubtasks(updated.id, waiting.map((item) => item.id));
-    } else {
-      waiting.forEach((item, index) => {
-        trackTimer(updated.id, setTimeout(() => {
-          runSubtask(updated.id, item.id).catch((error) => console.warn('[missionHub] 断点子任务执行异常:', error.message));
-        }, 120 + index * 420));
-      });
-    }
+    // 统一走依赖感知调度：模型路径并发 2，规则路径延时节拍；未满足依赖的子任务继续等待
+    pumpSchedule(updated.id);
     return cb(decorateMission(getMission(missionId), discussionTitle(mission.discussionId)));
   }
 
@@ -1324,260 +1582,12 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
     });
   }
 
-  // 子任务局部更新（不可变写回 + 广播）
+  // 子任务局部更新（不可变写回 + 广播），并防抖同步白盒需求计划的工作记录
   function markSubtask(missionId, subtaskId, patch) {
     const mission = mustMission(missionId);
     const subtasks = mission.subtasks.map((item) => (item.id === subtaskId ? { ...item, ...patch } : item));
     commit(mission, { subtasks });
-  }
-
-  const completing = new Set();
-
-  // —— 完成收口：写文档 + 总监复核（模型优先）+ 结构化交付 ——
-  // 规则兜底最终交付：优先取非文档类真实改动文件（如 index.html），避免与过程文档混在一起
-  function buildFinalDeliverables(artifacts, review) {
-    const byPath = new Map(artifacts.map((item) => [String(item.path || '').replace(/\\/g, '/'), item]));
-    const seen = new Set();
-    const list = [];
-    const push = (rawPath, summary) => {
-      const key = String(rawPath || '').replace(/\\/g, '/').replace(/^\.\//, '');
-      if (!key || seen.has(key)) return;
-      const found = byPath.get(key);
-      if (!found) return;
-      seen.add(key);
-      list.push({
-        name: found.name,
-        path: found.path,
-        additions: found.additions || 0,
-        deletions: found.deletions || 0,
-        summary: String(summary || '').trim(),
-      });
-    };
-    const declared = review && review.delivery && Array.isArray(review.delivery.finalDeliverables)
-      ? review.delivery.finalDeliverables
-      : [];
-    declared.forEach((item) => {
-      if (typeof item === 'string') push(item, '');
-      else if (item) push(item.path || item.name, item.summary || '');
-    });
-    if (!list.length) {
-      artifacts.forEach((item) => {
-        const filePath = String(item.path || '').replace(/\\/g, '/');
-        if (filePath.startsWith('.ksaIDE/') || filePath.startsWith('doc/') || /\.md$/i.test(filePath)) return;
-        push(filePath, '');
-      });
-    }
-    if (!list.length) artifacts.slice(0, 3).forEach((item) => push(item.path, ''));
-    return list;
-  }
-
-  async function completeMission(missionId) {
-    let mission = mustMission(missionId);
-    if (mission.status === 'completed' || mission.status === 'cancelled' || completing.has(missionId)) return;
-    completing.add(missionId);
-    try {
-      const project = fileService.project();
-      const files = [];
-      if (project && project.root) {
-        for (const subtask of mission.subtasks) {
-          const body = [
-            `# ${subtask.badge} · ${subtask.title}`,
-            '',
-            `岗位：${subtask.roleLabel}　状态：已完成`,
-            '',
-            '## 任务说明',
-            '',
-            subtask.detail,
-            '',
-            '## 工作过程',
-            '',
-            ...(subtask.steps || []).map((step, index) => `${index + 1}. **${step.title}**：${step.detail}`),
-            '',
-          ];
-          if (subtask.resultSummary) body.push('## 岗位总结', '', subtask.resultSummary, '');
-          if ((subtask.remaining || []).length) body.push('## 未完成事项', '', ...subtask.remaining.map((item) => `- ${item}`), '');
-          const doc = await writeDoc(project, [safeName(mission.title), `${safeName(subtask.badge)}-${safeName(subtask.title)}.md`], body.join('\n'));
-          if (doc) {
-            const rel = relativeToProject(project, doc.path);
-            files.push({ name: doc.name, path: doc.path, relativePath: rel, additions: doc.additions, deletions: 0 });
-          }
-        }
-      }
-
-      const model = modelFor(mission);
-      let review = null;
-      if (engine && model) {
-        try {
-          review = await runReviewStage(mission, model.id);
-        } catch (error) {
-          console.warn('[missionHub] 总监复核生成失败，使用规则交付:', error.message);
-        }
-      }
-      const summaryMarkdown = (review && review.summaryMarkdown) || buildSummary(mission, files);
-      if (project && project.root) {
-        const summaryDoc = await writeKsaDoc(project, `doc/solo-missions/${safeName(mission.title)}/任务总结.md`, summaryMarkdown);
-        if (summaryDoc) {
-          const abs = project.kind === 'remote'
-            ? [String(project.root).replace(/\/+$/, ''), ...summaryDoc.path.split('/')].join('/')
-            : path.join(project.root, ...summaryDoc.path.split('/'));
-          files.push({ name: '任务总结.md', path: abs, relativePath: summaryDoc.path, additions: summaryDoc.additions, deletions: 0 });
-        }
-      }
-
-      const finishedAt = Date.now();
-      const startedAt = mission.startedAt || mission.createdAt;
-      const artifacts = buildArtifacts(mission, files);
-      const fallbackDelivery = buildFallbackDelivery(mission, files, artifacts);
-      const deliveryInput = (review && review.delivery) || fallbackDelivery;
-      const finalDeliverables = buildFinalDeliverables(artifacts, review);
-      const delivery = {
-        reviewer: (review && review.reviewer) || fallbackDelivery.reviewer,
-        completed: Array.isArray(deliveryInput.completed) ? deliveryInput.completed.map(String).filter(Boolean) : fallbackDelivery.completed,
-        remaining: Array.isArray(deliveryInput.remaining) ? deliveryInput.remaining.map(String).filter(Boolean) : fallbackDelivery.remaining,
-        usage: Array.isArray(deliveryInput.usage) ? deliveryInput.usage.map(String).filter(Boolean) : fallbackDelivery.usage,
-        finalDeliverables,
-        artifacts,
-      };
-      const followTexts = review && Array.isArray(review.followUps) && review.followUps.length
-        ? review.followUps.map((item) => (typeof item === 'string' ? item : item && item.text)).filter(Boolean)
-        : fallbackDelivery.followUps;
-      const followUps = followTexts.slice(0, 6).map((text, index) => ({ id: `fp-${index + 1}`, text: String(text), checked: true }));
-
-      const changedList = mission.subtasks.flatMap((item) => item.changed || []);
-      const additions = files.reduce((sum, file) => sum + (file.additions || 0), 0) + changedList.reduce((sum, item) => sum + (item.additions || 0), 0);
-      const deletions = changedList.reduce((sum, item) => sum + (item.deletions || 0), 0);
-      const stats = {
-        fileCount: files.length,
-        files: artifacts.length,
-        additions,
-        deletions,
-        durationMs: finishedAt - startedAt,
-        tokens: (mission.stats && mission.stats.tokens) || Math.round(additions * 42),
-      };
-      mission = commit(mission, { summary: summaryMarkdown, delivery, followUps, files, stats });
-      const finalMission = commit(mission, { status: 'completed', finishedAt, ...(review && review.usage ? usagePatch(mission, review.usage) : {}) });
-      console.log(`[whitebox][missionHub] 任务完成 mission=${finalMission.id} 最终交付=[${finalDeliverables.map((item) => item.path).join(', ')}] 产出物=${artifacts.length} 文档=${files.length} stats=${JSON.stringify(finalMission.stats)} 复核=${delivery.reviewer.slice(0, 80)}`);
-    } finally {
-      completing.delete(missionId);
-    }
-  }
-
-  async function runReviewStage(mission, modelId) {
-    const subtaskDigest = mission.subtasks.map((item) => ({
-      badge: item.badge,
-      role: item.roleLabel,
-      title: item.title,
-      status: item.resultStatus || 'done',
-      summary: item.resultSummary || item.steps.map((step) => `${step.title}：${step.detail}`).join('；'),
-      changedFiles: item.changed || [],
-      documents: item.documents || [],
-      usage: item.usage || [],
-      remaining: item.remaining || [],
-      notes: item.notes || '',
-    }));
-    // 读取已归档文档与改动文件的真实内容节选：复核以真实落盘文件为准，避免只凭摘要误判
-    const project = fileService.project();
-    const previews = [];
-    const docPaths = [...new Set([
-      ...(mission.documents || []).map((doc) => doc.path),
-      ...mission.subtasks.flatMap((item) => (item.changed || []).map((change) => change.path)),
-    ])].filter(Boolean).slice(0, 8);
-    for (const relativePath of docPaths) {
-      const content = await readProjectText(project, relativePath);
-      if (content) previews.push(`### ${relativePath}\n${content.slice(0, 260)}`);
-    }
-    const context = [
-      '# 任务标题', mission.title,
-      '# 原始需求', mission.commandLog.map((item) => item.content).join('\n'),
-      '# 需求确认', mission.clarify.questions.map((q) => `Q：${q.q}\nA：${q.answer || '（未确认）'}`).join('\n'),
-      '# 会议结论', mission.meetingConclusion || '（无）',
-      '# 执行安排', JSON.stringify(mission.plan || {}),
-      '# 岗位执行结果', JSON.stringify(subtaskDigest, null, 2).slice(0, 12000),
-      '# 当前真实文件内容节选（以此判断交付是否已落盘与最终交付文件）', previews.join('\n\n').slice(0, 5000) || '（无）',
-      '请以产品总监身份复核并生成结构化交付，只输出符合要求的 JSON。',
-    ].join('\n\n');
-    console.log(`[whitebox][missionHub] 总监复核阶段开始 mission=${mission.id}`);
-    const result = await engine.stage({ stage: 'review', agentId: 'director', modelId, context, temperature: 0.2, maxTokens: 8192 });
-    if (!result || !result.data) return null;
-    return {
-      reviewer: String(result.data.reviewer || ''),
-      delivery: result.data.delivery || null,
-      followUps: Array.isArray(result.data.followUps) ? result.data.followUps : [],
-      summaryMarkdown: typeof result.data.summaryMarkdown === 'string' ? result.data.summaryMarkdown : '',
-      usage: result.usage,
-      usageTotal: (result.usage && result.usage.total) || 0,
-    };
-  }
-
-  // 产出物：岗位真实改动文件 + 已归档文档（按路径去重）
-  function buildArtifacts(mission, files) {
-    const map = new Map();
-    const push = (item) => {
-      if (!item || !item.path) return;
-      const key = String(item.path).replace(/\\/g, '/');
-      const prev = map.get(key);
-      map.set(key, {
-        name: item.name || basenameOf(key),
-        path: key,
-        additions: (prev && prev.additions ? prev.additions : 0) + (item.additions || 0),
-        deletions: (prev && prev.deletions ? prev.deletions : 0) + (item.deletions || 0),
-      });
-    };
-    (mission.subtasks || []).forEach((sub) => {
-      (sub.changed || []).forEach((item) => push({ name: basenameOf(item.path), path: item.path, additions: item.additions || 0, deletions: item.deletions || 0 }));
-    });
-    files.forEach((file) => push({ name: file.name, path: file.relativePath || file.path, additions: file.additions || 0, deletions: 0 }));
-    (mission.documents || []).forEach((doc) => push(doc));
-    return [...map.values()];
-  }
-
-  function buildFallbackDelivery(mission, files, artifacts) {
-    const completed = [];
-    if (mission.meetingConclusion) completed.push(`需求确认与会议结论：${mission.meetingConclusion}`);
-    mission.subtasks.forEach((subtask) => {
-      const line = `${subtask.badge}｜${subtask.title}：已完成`;
-      if (subtask.resultSummary) completed.push(`${line}（${subtask.resultSummary}）`);
-      else completed.push(line);
-    });
-    if (files.length) completed.push(`交付文档已归档：${files.map((file) => file.name).join('、')}`);
-    const remaining = [...new Set(mission.subtasks.flatMap((item) => item.remaining || []))];
-    const usage = [...new Set(mission.subtasks.flatMap((item) => item.usage || []))];
-    if (!usage.length) usage.push('打开任务看板查看各岗位执行详情与产出物；需求理解、会议纪要与任务总结已归档到项目文档。');
-    const followUps = remaining.length ? remaining : ['打开任务看板复核各岗位执行步骤与产出物', '如有新的变更需求，直接在对话中追加指令继续迭代'];
-    return {
-      reviewer: remaining.length ? '总监复核：主体工作已完成，仍有未完成事项需继续处理。' : '总监复核：各岗位子任务已按执行安排完成，交付文档已归档，确认通过。',
-      completed,
-      remaining,
-      usage,
-      followUps,
-      artifacts,
-    };
-  }
-
-  // 完成态 Markdown 总结（卡片底部与总结文档共用）
-  function buildSummary(mission, files) {
-    const lines = [];
-    lines.push(`## 任务总结：${mission.title}`);
-    lines.push('');
-    lines.push('### 需求确认结论');
-    mission.clarify.questions.forEach((question) => {
-      lines.push(`- **${question.q}** ${question.answer || '未逐项确认'}`);
-    });
-    lines.push('');
-    if (mission.meetingConclusion) lines.push(`### 会议结论\n\n${mission.meetingConclusion}\n`);
-    if (mission.meetingDocPath) lines.push(`> 会议文档：\`${mission.meetingDocPath}\``);
-    lines.push('### 岗位执行情况');
-    mission.subtasks.forEach((subtask) => {
-      lines.push(`- **${subtask.badge}｜${subtask.title}**：${subtask.status === 'done' ? '已完成' : subtask.status === 'running' ? '工作中' : subtask.status === 'paused' ? '已暂停待继续' : '待开始'}${subtask.resultSummary ? `——${subtask.resultSummary}` : ''}`);
-    });
-    lines.push('');
-    if (files.length) {
-      lines.push('### 交付文件');
-      files.forEach((file) => lines.push(`- \`${file.relativePath || file.path}\`（+${file.additions} 行）`));
-      lines.push('');
-    }
-    lines.push(`任务已结束，总耗时 ${Math.max(1, Math.round((Date.now() - (mission.startedAt || mission.createdAt)) / 1000))} 秒。`);
-    return lines.join('\n');
+    queuePlanSync(missionId);
   }
 
   // —— 取消：停掉全部节拍，状态落 cancelled ——
@@ -1590,11 +1600,152 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
     return cb(commit(mission, { status: 'cancelled', pending: false, understandingPending: false }));
   }
 
-  // 清除后续计划：用户在卡片上点击【取消】后清空并持久化
+  // 清空后续启动建议：用户点击【清空】后清空并持久化
   function cancelFollowUps(missionId, cb) {
     const mission = mustMission(missionId);
-    console.log(`[whitebox][missionHub] 清除后续计划 mission=${missionId} 原条数=${(mission.followUps || []).length}`);
-    return cb(commit(mission, { followUps: [] }));
+    console.log(`[whitebox][missionHub] 清空后续计划 mission=${missionId} 原条数=${(mission.followUps || []).length}`);
+    const updated = commit(mission, { followUps: [] });
+    queuePlanSync(updated.id);
+    return cb(updated);
+  }
+
+  // —— 理解复述编辑：用户手动改写并持久化，长文同步 .ksaIDE/需求理解.md ——
+  function updateUnderstanding(missionId, body, cb) {
+    const mission = mustMission(missionId);
+    let lines;
+    if (body && Array.isArray(body.lines)) lines = body.lines;
+    else if (body && typeof body.text === 'string') lines = body.text.split(/\r?\n/);
+    else fail('缺少理解内容（lines 或 text）', 400);
+    lines = lines.map((line) => String(line).trim()).filter(Boolean);
+    if (!lines.length) fail('理解内容不能为空', 400);
+    if (lines.length > 10) fail('理解最多 10 行', 400);
+    if (lines.some((line) => line.length > 500)) fail('单行理解不能超过 500 字', 400);
+    // 手改优先于在途重新生成：递增序号使其迟到结果作废
+    regenSeq.set(missionId, (regenSeq.get(missionId) || 0) + 1);
+    const updated = commit(mission, {
+      understanding: { ...(mission.understanding || {}), label: '总监理解', lines },
+      brief: lines.join(' '),
+      understandingPending: false,
+    });
+    // 白盒需求计划.md 同步（用户手改优先，冲突时不覆盖）
+    syncPlanDoc(updated).catch((error) => console.warn('[missionHub] 需求计划.md 同步失败:', error.message));
+    return cb(decorateMission(updated, discussionTitle(mission.discussionId)));
+  }
+
+  // —— 理解复述重新生成：复用 refresh 阶段，不回退状态机、不重建澄清问题 ——
+  async function runRegenerateUnderstanding(missionId, seq) {
+    const mission = getMission(missionId);
+    if (!mission) return;
+    const model = modelFor(mission);
+    if (!engine || !model) {
+      commit(mission, { understandingPending: false });
+      return;
+    }
+    if (!mission.understandingPending) commit(mission, { understandingPending: true });
+    try {
+      const projectSummary = await engine.describeProject();
+      const qa = ((mission.clarify && mission.clarify.questions) || [])
+        .map((question) => `Q：${question.q}\nA：${question.customAnswer || question.answer || '（未确认）'}`)
+        .join('\n');
+      const previous = mission.understanding && Array.isArray(mission.understanding.lines)
+        ? mission.understanding.lines.map((line) => `- ${line}`).join('\n')
+        : '';
+      const planDoc = await readPlanDoc(mission);
+      const context = [
+        '# 用户原始需求与补充指令', (mission.commandLog || []).map((item) => item.content).join('\n'),
+        '# 已确认问答', qa || '（暂无）',
+        '# 会议结论', mission.meetingConclusion || '（无）',
+        '# 上一版理解', previous || '（无）',
+        planDoc ? `# 需求计划.md（白盒事实源，用户可能已修改，请以此为准）\n${planDoc}` : '',
+        '# 项目现状', projectSummary,
+        '请结合全部上下文重新生成更准确的总监理解，只输出阶段二提示词规定的 Markdown 结构。',
+      ].filter(Boolean).join('\n\n');
+      const stream = makeStream(missionId, `refresh:${missionId}`, 'refresh', missionId);
+      stream.open();
+      let result;
+      try {
+        result = await engine.stage({ stage: 'refresh', agentId: 'director', modelId: model.id, context, temperature: 0.3, maxTokens: 4096, parse: parseRefresh, onEvent: (event) => stream.onEvent(event) });
+        stream.close();
+      } catch (error) {
+        stream.fail(error);
+        throw error;
+      }
+      if (regenSeq.get(missionId) !== seq) return;
+      const current = getMission(missionId);
+      if (!current) return;
+      const data = (result && result.data) || {};
+      const lines = Array.isArray(data.understanding && data.understanding.lines)
+        ? data.understanding.lines.map(String).map((line) => line.trim()).filter(Boolean).slice(0, 5)
+        : [];
+      const patch = { understandingPending: false, ...usagePatch(current, result.usage) };
+      if (data.title) Object.assign(patch, titleRenamePatch(current, data.title));
+      if (lines.length) {
+        patch.understanding = { label: '总监理解', lines };
+        patch.brief = lines.join(' ');
+      }
+      if (regenSeq.get(missionId) !== seq) return;
+      const regenerated = commit(current, patch);
+      await syncPlanDoc(regenerated);
+      console.log(`[whitebox][missionHub] 理解复述重新生成完成 mission=${missionId} 行数=${lines.length}`);
+    } catch (error) {
+      if (regenSeq.get(missionId) !== seq) return;
+      const current = getMission(missionId);
+      if (current) commit(current, { understandingPending: false });
+      throw error;
+    }
+  }
+
+  function regenerateUnderstanding(missionId, cb) {
+    const mission = mustMission(missionId);
+    if (!engine || !modelFor(mission)) fail('当前未配置可用模型，无法重新生成理解', 409);
+    const seq = (regenSeq.get(missionId) || 0) + 1;
+    regenSeq.set(missionId, seq);
+    // 异步执行：立即返回 pending 视图，完成后经 missionUpdated 广播刷新
+    runRegenerateUnderstanding(missionId, seq).catch((error) => console.warn('[missionHub] 理解重新生成失败:', error.message));
+    return cb(decorateMission({ ...mission, understandingPending: true }, discussionTitle(mission.discussionId)));
+  }
+
+  // —— 后续启动建议整体保存：排序/补充/启动态合并，修复旧版仅本地态不上送的缺口 ——
+  function updateFollowUps(missionId, items, cb) {
+    const mission = mustMission(missionId);
+    if (!Array.isArray(items)) fail('followUps 必须是数组', 400);
+    const oldMap = new Map((mission.followUps || []).map((item) => [item.id, item]));
+    const followUps = items.slice(0, 12).map((raw, index) => {
+      const text = String((raw && typeof raw === 'object' ? raw.text : raw) || '').trim();
+      if (!text) return null;
+      const id = String((raw && raw.id) || `fp-${Date.now().toString(36)}-${index + 1}`);
+      const old = oldMap.get(id);
+      const startedAt = (raw && raw.startedAt) || (old && old.startedAt) || 0;
+      const started = ((raw && raw.status) === 'started') || !!startedAt || ((old && old.status) === 'started');
+      return { id, text, status: started ? 'started' : 'suggested', startedAt: started ? (startedAt || Date.now()) : 0 };
+    }).filter(Boolean);
+    const updated = commit(mission, { followUps });
+    queuePlanSync(updated.id);
+    return cb(decorateMission(updated, discussionTitle(mission.discussionId)));
+  }
+
+  // —— 启动一条建议：标记 started，并以用户消息走统一 messageSent→handleMessage 编排 ——
+  function startFollowUp(missionId, itemId, cb) {
+    const mission = mustMission(missionId);
+    const item = (mission.followUps || []).find((row) => row.id === itemId);
+    if (!item) fail('该启动建议不存在或已被清空', 404);
+    // 幂等：已启动过的建议直接返回当前视图，不重复发送用户消息与触发重跑
+    if (item.status === 'started') {
+      return cb(decorateMission(mission, discussionTitle(mission.discussionId)));
+    }
+    const followUps = (mission.followUps || []).map((row) => (
+      row.id === itemId ? { ...row, status: 'started', startedAt: Date.now() } : row
+    ));
+    const followUpdated = commit(mission, { followUps });
+    queuePlanSync(followUpdated.id);
+    // 与 POST /api/discussions/:id/messages 同一入口：落用户消息 → messageSent → missionHub 编排
+    discussionHub.sendMessage({
+      discussionId: mission.discussionId,
+      role: 'user',
+      speaker: '用户',
+      content: item.text,
+    }, echo);
+    return cb(decorateMission(getMission(missionId), discussionTitle(mission.discussionId)));
   }
 
   // Fork：以原任务为蓝本在同一讨论开一张新主卡片，重新走澄清
@@ -1643,9 +1794,24 @@ function createMissionHub({ store, eventBus, discussionHub, fileService, engine 
     return cb(rows);
   }
 
+  // 子沟通区（用户 ↔ 岗位执行人现场对话）拆到 subchat.js
+  const { listSubMessages, sendSubMessage } = createSubChat({ all, mustMission, fail, discussionHub, engine, modelFor, agentIdForRole, parseSubChatReply, makeStream });
+  const { retryMessage } = createMessageRetry({ all, fail, discussionHub, engine, modelFor, makeStream, parseChatReply });
+  const { sendMeetingMessage, deleteMeetingUtterance, regenerateMeetingUtterance } = createMeetingChat({
+    all, fail, discussionHub, engine, modelFor, agentIdForRole, makeStream,
+    parseMeetingSpeech, parseMeetingReply, parseChatReply,
+    getMission, commit, readPlanDoc, buildMeetingMinutes, meetingDocPath: meetingDocRelativePath,
+    writeKsaDoc, fileService, queuePlanSync,
+  });
+
   return {
     handleMessage, answer, cancel, pause, fork, resume, cancelFollowUps,
+    updatePlan, confirmPlan,
+    updateUnderstanding, regenerateUnderstanding,
+    updateFollowUps, startFollowUp,
     listMissions, getMissionView, workMessages, reconcileOnBoot,
+    listSubMessages, sendSubMessage,
+    retryMessage, sendMeetingMessage, deleteMeetingUtterance, regenerateMeetingUtterance,
   };
 }
 

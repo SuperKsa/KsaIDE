@@ -1,201 +1,128 @@
 <script setup>
-// 后续计划列表（公共小组件）：默认勾选、取消变灰、底部补充、指针拖动排序（ghost 跟手 + placeholder 占位 + FLIP 挤占动画）
-import { nextTick, reactive, ref, watch } from 'vue';
-import SoloButton from './SoloButton.vue';
+// 后续计划（由原“后续启动建议”与“剩余未执行”合并更名）：任务结束后出现。
+// 标题栏仅保留【全部启动】（二次确认后按当前排序依次启动选中的建议）；每条前面有 checkbox 默认选中，用户可取消；
+// 支持拖动排序并持久化；已启动项置灰不可再选。
+import { ref, watch } from 'vue';
+import { useAppStore } from '@/stores/appStore.js';
+import { useVerticalDrag } from '@/lib/useVerticalDrag.js';
 
 const props = defineProps({
   items: { type: Array, default: () => [] },
-  hint: { type: String, default: '' },
+  missionId: { type: String, default: '' },
 });
-const emit = defineEmits(['update:items', 'cancel']);
 
+const appStore = useAppStore();
 const listEl = ref(null);
+const startingAll = ref(false);
 const localItems = ref(props.items.map((item) => ({ ...item })));
-const newFollow = ref('');
-const dragState = reactive({ active: false, ghost: null, itemEl: null, startY: 0, fromIndex: -1, currentIndex: -1, moved: false });
-let originalItems = [];
+const checked = ref({});
+
+const serialize = () => localItems.value.map((item) => ({
+  id: item.id,
+  text: item.text,
+  status: item.status === 'started' ? 'started' : 'suggested',
+}));
+
+const persist = () => {
+  if (!props.missionId) return Promise.resolve();
+  return appStore.saveFollowUps(props.missionId, serialize()).catch((error) => {
+    console.error('[FollowUpList] 保存后续计划失败:', error);
+  });
+};
+
+const { dragState, onPointerDown } = useVerticalDrag({
+  listRef: listEl,
+  getItems: () => localItems.value,
+  commitItems: (next) => { localItems.value = next; },
+  idAttr: 'data-fuid',
+  excludeSelector: 'button, input, select, textarea, a, label',
+  ghostClass: 'task-followup--ghost',
+  placeholderClass: 'task-followup--placeholder',
+  bodyClass: 'is-dragging-followup',
+  onDragEnd: () => persist(),
+});
 
 watch(
   () => props.items,
   (next) => {
-    if (!dragState.active) localItems.value = (next || []).map((item) => ({ ...item }));
-  }
+    const rows = (next || []).map((item) => ({ ...item }));
+    // 拖拽过程中以本地顺序为准，避免服务端回流打断手势
+    if (!dragState.active) localItems.value = rows;
+    const nextChecked = { ...checked.value };
+    rows.forEach((item) => {
+      if (!(item.id in nextChecked)) nextChecked[item.id] = item.status !== 'started';
+      if (item.status === 'started') nextChecked[item.id] = false;
+    });
+    Object.keys(nextChecked).forEach((id) => {
+      if (!rows.some((item) => item.id === id)) delete nextChecked[id];
+    });
+    checked.value = nextChecked;
+  },
+  { immediate: true, deep: true }
 );
 
-const emitItems = () => emit('update:items', localItems.value.map((item) => ({ ...item })));
-
-// 取消后续计划：直接清空并通知父级持久化清除，整块后续计划从卡片消失
-const cancelFollowUps = () => {
-  localItems.value = [];
-  emitItems();
-  emit('cancel');
+const toggleChecked = (item) => {
+  if (item.status === 'started') return;
+  checked.value = { ...checked.value, [item.id]: !checked.value[item.id] };
 };
 
-const toggleFollowUp = (item) => {
-  item.checked = !item.checked;
-  emitItems();
-};
-
-const addFollowUp = () => {
-  const text = newFollow.value.trim();
-  if (!text) return;
-  localItems.value = [...localItems.value, { id: `fp-${Date.now().toString(36)}`, text, checked: true }];
-  newFollow.value = '';
-  emitItems();
-};
-
-const itemNodes = () => Array.from(listEl.value ? listEl.value.querySelectorAll('.task-followup') : []);
-
-// FLIP：重排后让其余行从旧位置平滑滑到新位置（挤占动画）
-const animateFlip = (prevRects, nodes) => {
-  nodes.forEach((node) => {
-    const id = node.dataset.fuid;
-    const prev = prevRects.get(id);
-    if (!prev) return;
-    const next = node.getBoundingClientRect();
-    const dy = prev.top - next.top;
-    if (!dy) return;
-    node.style.transition = 'none';
-    node.style.transform = `translateY(${dy}px)`;
-    requestAnimationFrame(() => {
-      node.style.transition = 'transform 0.18s ease';
-      node.style.transform = '';
-    });
-  });
-};
-
-const moveTo = async (targetIndex) => {
-  if (targetIndex === dragState.currentIndex) return;
-  const prevRects = new Map();
-  itemNodes().forEach((node) => prevRects.set(node.dataset.fuid, node.getBoundingClientRect()));
-  const next = [...localItems.value];
-  const [moved] = next.splice(dragState.currentIndex, 1);
-  next.splice(targetIndex, 0, moved);
-  dragState.currentIndex = targetIndex;
-  dragState.moved = true;
-  localItems.value = next;
-  await nextTick();
-  animateFlip(prevRects, itemNodes().filter((node) => node !== dragState.itemEl));
-};
-
-const onPointerDown = (event, index) => {
-  if (event.button !== 0) return;
-  if (event.target.closest('.task-followup-check') || event.target.closest('button') || event.target.closest('input')) return;
-  const itemEl = event.currentTarget;
-  const startY = event.clientY;
-  const startIndex = index;
-  let started = false;
-  originalItems = localItems.value.map((item) => ({ ...item }));
-
-  const cleanup = (cancel) => {
-    window.removeEventListener('pointermove', onMove);
-    window.removeEventListener('pointerup', onUp);
-    window.removeEventListener('pointercancel', onCancel);
-    window.removeEventListener('keydown', onKey);
-    if (dragState.ghost) {
-      dragState.ghost.remove();
-      dragState.ghost = null;
+const startSelected = async () => {
+  if (startingAll.value || !props.missionId) return;
+  const selected = localItems.value.filter((item) => item.status !== 'started' && checked.value[item.id]);
+  if (!selected.length) return;
+  const confirmed = window.confirm(`确认按当前顺序启动选中的 ${selected.length} 条后续计划？`);
+  if (!confirmed) return;
+  startingAll.value = true;
+  try {
+    for (const item of selected) {
+      try {
+        await appStore.startFollowUp(props.missionId, item.id);
+        checked.value = { ...checked.value, [item.id]: false };
+      } catch (error) {
+        console.error('[FollowUpList] 启动后续计划失败:', error);
+      }
     }
-    itemNodes().forEach((node) => {
-      node.classList.remove('task-followup--placeholder');
-      node.style.transition = '';
-      node.style.transform = '';
-    });
-    document.body.classList.remove('is-dragging-followup');
-    dragState.active = false;
-    dragState.itemEl = null;
-    dragState.fromIndex = -1;
-    dragState.currentIndex = -1;
-    if (cancel && started) {
-      localItems.value = originalItems;
-      emitItems();
-    } else if (started && dragState.moved) {
-      emitItems();
-    }
-    dragState.moved = false;
-  };
-
-  const onMove = async (moveEvent) => {
-    const dy = moveEvent.clientY - startY;
-    if (!started && Math.abs(dy) < 4) return;
-    if (!started) {
-      started = true;
-      dragState.active = true;
-      dragState.itemEl = itemEl;
-      dragState.startY = startY;
-      dragState.fromIndex = startIndex;
-      dragState.currentIndex = startIndex;
-      dragState.moved = false;
-      const rect = itemEl.getBoundingClientRect();
-      const ghost = itemEl.cloneNode(true);
-      ghost.classList.add('task-followup--ghost');
-      ghost.style.width = `${rect.width}px`;
-      ghost.style.left = `${rect.left}px`;
-      ghost.style.top = `${rect.top}px`;
-      document.body.appendChild(ghost);
-      dragState.ghost = ghost;
-      itemEl.classList.add('task-followup--placeholder');
-      document.body.classList.add('is-dragging-followup');
-    }
-    if (dragState.ghost) dragState.ghost.style.transform = `translateY(${moveEvent.clientY - startY}px)`;
-    const nodes = itemNodes();
-    let target = 0;
-    nodes.forEach((node) => {
-      if (node === itemEl) return;
-      const rect = node.getBoundingClientRect();
-      if (moveEvent.clientY > rect.top + rect.height / 2) target += 1;
-    });
-    target = Math.max(0, Math.min(localItems.value.length - 1, target));
-    moveTo(target);
-  };
-
-  const onUp = () => cleanup(false);
-  const onCancel = () => cleanup(true);
-  const onKey = (keyEvent) => {
-    if (keyEvent.key === 'Escape') cleanup(true);
-  };
-
-  window.addEventListener('pointermove', onMove);
-  window.addEventListener('pointerup', onUp);
-  window.addEventListener('pointercancel', onCancel);
-  window.addEventListener('keydown', onKey);
+  } finally {
+    startingAll.value = false;
+  }
 };
 </script>
 
 <template>
   <div class="task-followups">
     <div class="task-followups-head">
-      <div class="task-field-title">后续计划（可调整执行顺序）</div>
-      <button type="button" class="task-followups-cancel" title="清除后续计划" @click="cancelFollowUps">取消</button>
+      <div class="task-field-title">后续计划</div>
+      <div class="task-followups-actions">
+        <button
+          type="button"
+          class="task-followups-start-all"
+          :disabled="startingAll || !localItems.some((item) => item.status !== 'started' && checked[item.id])"
+          title="按当前排序依次启动选中的后续计划"
+          @click="startSelected"
+        >{{ startingAll ? '启动中…' : '全部启动' }}</button>
+      </div>
     </div>
     <ul ref="listEl" class="task-followup-list">
       <li
         v-for="(item, index) in localItems"
         :key="item.id"
         class="task-followup"
-        :class="{ 'task-followup--unchecked': !item.checked }"
+        :class="{ 'task-followup--started': item.status === 'started', 'task-followup--unchecked': item.status !== 'started' && !checked[item.id] }"
         :data-fuid="item.id"
         @pointerdown="onPointerDown($event, index)"
       >
         <span class="task-followup-drag" title="拖动调整顺序">⋮⋮</span>
-        <button
-          type="button"
-          class="task-followup-check"
-          :title="item.checked ? '点击取消执行' : '点击恢复执行'"
-          @click="toggleFollowUp(item)"
-        >{{ item.checked ? '☑' : '☐' }}</button>
+        <label class="task-followup-check" title="取消选中则本次不启动">
+          <input
+            type="checkbox"
+            :checked="item.status === 'started' ? false : !!checked[item.id]"
+            :disabled="item.status === 'started'"
+            @change="toggleChecked(item)"
+          />
+        </label>
         <span class="task-followup-text">{{ item.text }}</span>
+        <span v-if="item.status === 'started'" class="task-followup-done">已启动</span>
       </li>
     </ul>
-    <div class="task-followup-add">
-      <input
-        v-model="newFollow"
-        class="task-followup-input"
-        placeholder="补充后续计划…"
-        @keydown.enter.prevent="addFollowUp"
-      />
-      <SoloButton label="添加" @click="addFollowUp" />
-    </div>
-    <div class="task-followup-hint">{{ props.hint || '可拖动调整执行顺序，取消勾选表示暂不执行；可在底部补充后续计划。' }}</div>
   </div>
 </template>

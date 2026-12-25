@@ -1,9 +1,9 @@
 // 路由表（服务层，不计内核骨架）：把 lanServer 的 REST 路径集中成表驱动结构
 // 支持同步/异步（Promise）处理结果：远程项目文件、git、SSH 探测都会返回 Promise，由分发层统一等待
-function createRoutes({ eventBus, orchestrator, services, corsHeaders, getLan, getLocal }) {
+function createRoutes({ eventBus, services, corsHeaders, getLan, getLocal }) {
   const {
     fileService, outlineService, gitService, terminalHost, systemMonitor, discussionHub, missionHub,
-    agentRuntime, approvalHub, artifactStore, modelService, projectService, skillConfig,
+    approvalHub, artifactStore, modelService, projectService, skillConfig, projectSkill,
   } = services;
   const echo = (value) => value; // 编排层回调同步回传，直接把结果交还路由层
 
@@ -28,6 +28,12 @@ function createRoutes({ eventBus, orchestrator, services, corsHeaders, getLan, g
       return Promise.resolve(fn(body, params)).then((data) => ({ code: 200, data }));
     },
   });
+  // PUT 与 post 同一响应包装：服务层 cb 风格返回的实体统一包成 { code:200, data }
+  const put = (path, fn) => ({
+    method: 'PUT',
+    path,
+    handle: ({ body, params }) => Promise.resolve(fn(body || {}, params)).then((data) => ({ code: 200, data })),
+  });
 
   // 终端输出流（SSE 自研，不引 ws）：建立即回放缓冲，输出即推；终端退出或客户端断开即止
   const attachTerminalStream = ({ params, response }) => {
@@ -47,19 +53,6 @@ function createRoutes({ eventBus, orchestrator, services, corsHeaders, getLan, g
 
   return [
     { method: 'GET', path: '/api/ping', handle: () => ({ code: 200, data: { ok: true, lan: getLan(), local: getLocal ? getLocal() : '' } }) },
-    get('/api/tasks', () => orchestrator.listTasks(echo)),
-    post('/api/tasks', ['title'], (body) => orchestrator.createTask({ title: body.title }, (created) => created.task)),
-    { method: 'GET', path: '/api/tasks/:id', handle: ({ params }) => ({ code: 200, data: orchestrator.getTask(params.id, echo) }) },
-    get('/api/sessions', () => orchestrator.listSessions(echo)),
-    post('/api/sessions', ['taskId', 'goal'], (body) => orchestrator.createSession({ taskId: body.taskId, goal: body.goal }, echo)),
-    post('/api/sessions/:id/start', [], (body, params) => orchestrator.startSession(params.id, echo)),
-    post('/api/sessions/:id/pause', [], (body, params) => orchestrator.pauseSession(params.id, echo)),
-    post('/api/sessions/:id/resume', [], (body, params) => orchestrator.resumeSession(params.id, echo)),
-    post('/api/sessions/:id/stop', [], (body, params) => orchestrator.stopSession(params.id, echo)),
-    post('/api/subtasks', ['sessionId', 'title'], (body) => orchestrator.createSubtask({ sessionId: body.sessionId, title: body.title, agentId: body.agentId }, echo)),
-    post('/api/subtasks/:id/advance', [], (body, params) => orchestrator.advanceSubtask(params.id, echo)),
-    get('/api/agents', () => orchestrator.listAgents(echo)),
-    post('/api/agents', ['name', 'role'], (body) => orchestrator.createAgent({ name: body.name, role: body.role, avatar: body.avatar }, echo)),
     get('/api/events', (ctx) => eventBus.recent(Number(ctx.query.get('limit')) || 50, echo)),
 
     // —— 项目（projectService）：本地文件夹 / SSH 远程项目 ——
@@ -93,8 +86,16 @@ function createRoutes({ eventBus, orchestrator, services, corsHeaders, getLan, g
     post('/api/models/:id/test', [], (body, params) => modelService.test(params.id)),
     post('/api/models/:id/select', [], (body, params) => modelService.select(params.id, echo)),
 
-    // —— IdeSkill 配置（AI 编程内核提示词/岗位/技能/工具/策略总览）——
-    get('/api/ide-skill', () => skillConfig.summary()),
+    // —— IdeSkill 配置（内置 IdeSkill + 当前项目 .ksaIDE/Skill 动态岗位/通用技能总览）——
+    get('/api/ide-skill', () => {
+      const summary = skillConfig.summary();
+      if (projectSkill) {
+        const extra = projectSkill.summary();
+        summary.agents = [...summary.agents, ...extra.agents];
+        summary.skills = [...summary.skills, ...extra.skills];
+      }
+      return summary;
+    }),
     get('/api/ide-skill/skill/:id', (ctx) => skillConfig.loadSkill(ctx.params.id)),
 
     // —— 文件（fileService）——
@@ -194,6 +195,15 @@ function createRoutes({ eventBus, orchestrator, services, corsHeaders, getLan, g
     get('/api/missions', (ctx) => missionHub.listMissions(ctx.query.get('projectId') || null, echo)),
     get('/api/missions/:id', (ctx) => missionHub.getMissionView(ctx.params.id, echo)),
     get('/api/missions/:id/work', (ctx) => missionHub.workMessages(ctx.params.id, ctx.query.get('subtaskId') || null, echo)),
+    // —— 子沟通区（用户 ↔ 岗位执行人现场对话）——
+    get('/api/missions/:id/subtasks/:subtaskId/messages', (ctx) => missionHub.listSubMessages(ctx.params.id, ctx.params.subtaskId, echo)),
+    post('/api/missions/:id/subtasks/:subtaskId/messages', ['content'], (body, params) => missionHub.sendSubMessage(params.id, params.subtaskId, body.content, { quote: body.quote || null })),
+    // —— 主沟通区消息重试（只重生成该条产品总监回复）——
+    post('/api/messages/:id/retry', [], (body, params) => missionHub.retryMessage(params.id)),
+    // —— 会议续聊与发言操作（结束后仍可发言；@ 谁谁回；未 @ 由产品总监对接）——
+    post('/api/submeetings/:id/messages', ['content'], (body, params) => missionHub.sendMeetingMessage(params.id, body.content, { quote: body.quote || null })),
+    post('/api/submeetings/:id/utterances/:utteranceId/delete', [], (body, params) => missionHub.deleteMeetingUtterance(params.id, params.utteranceId, echo)),
+    post('/api/submeetings/:id/utterances/:utteranceId/regenerate', [], (body, params) => missionHub.regenerateMeetingUtterance(params.id, params.utteranceId)),
     post('/api/missions/:id/answer', ['questionId', 'answer'], (body, params) =>
       missionHub.answer(params.id, { questionId: body.questionId, answer: body.answer, source: body.source }, echo)),
     post('/api/missions/:id/cancel', [], (body, params) => missionHub.cancel(params.id, echo)),
@@ -202,22 +212,20 @@ function createRoutes({ eventBus, orchestrator, services, corsHeaders, getLan, g
     post('/api/missions/:id/followups/cancel', [], (body, params) => missionHub.cancelFollowUps(params.id, echo)),
     post('/api/missions/:id/fork', [], (body, params) => missionHub.fork(params.id, echo)),
 
-    // —— 多 Agent 并行运行时（agentRuntime）——
+    // —— 主卡片批次：工作安排编辑/确认、理解复述编辑/重生、后续启动建议保存/启动 ——
+    put('/api/missions/:id/plan', (body, params) => missionHub.updatePlan(params.id, body, echo)),
+    post('/api/missions/:id/plan/confirm', [], (body, params) => missionHub.confirmPlan(params.id, echo)),
+    put('/api/missions/:id/understanding', (body, params) => missionHub.updateUnderstanding(params.id, body, echo)),
+    post('/api/missions/:id/understanding/regenerate', [], (body, params) => missionHub.regenerateUnderstanding(params.id, echo)),
     {
-      method: 'POST',
-      path: '/api/tasks/:id/runTeam',
+      method: 'PUT',
+      path: '/api/missions/:id/followups',
       handle: ({ body, params }) => {
-        if (!body || !body.plan || !body.plan.length) {
-          return { code: 400, data: { error: '缺少字段: plan（[{agentId, subtaskIds}] 非空数组）' } };
-        }
-        return { code: 202, data: agentRuntime.runTeam(params.id, body.plan, echo) };
+        if (!body || !Array.isArray(body.items)) return { code: 400, data: { error: '缺少字段: items（数组）' } };
+        return Promise.resolve(missionHub.updateFollowUps(params.id, body.items, echo)).then((data) => ({ code: 200, data }));
       },
     },
-    {
-      method: 'GET',
-      path: '/api/tasks/:id/agents',
-      handle: ({ params }) => ({ code: 200, data: agentRuntime.listTeam(params.id, echo) }),
-    },
+    post('/api/missions/:id/followups/:itemId/start', [], (body, params) => missionHub.startFollowUp(params.id, params.itemId, echo)),
 
     // —— 审批（approvalHub）——
     get('/api/approvals', (ctx) => approvalHub.list(ctx.query.get('status'), echo)),
@@ -237,6 +245,16 @@ function createRoutes({ eventBus, orchestrator, services, corsHeaders, getLan, g
       handle: ({ body }) => {
         if (!body || body.enabled === undefined) return { code: 400, data: { error: '缺少字段: enabled' } };
         return { code: 200, data: approvalHub.setAuto(body.enabled, echo) };
+      },
+    },
+    // 三档审批模式：manual 手动 / auto 自动（低风险放行、高风险 AI 审核）/ full 完全直接运行
+    get('/api/approvals/mode', () => approvalHub.getMode(echo)),
+    {
+      method: 'POST',
+      path: '/api/approvals/mode',
+      handle: ({ body }) => {
+        if (!body || !body.mode) return { code: 400, data: { error: '缺少字段: mode' } };
+        return { code: 200, data: approvalHub.setMode(body.mode, echo) };
       },
     },
 

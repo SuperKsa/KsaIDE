@@ -14,12 +14,19 @@ const clampRoot = () => {
   const node = rootRef.value;
   if (!node) return;
   const rect = node.getBoundingClientRect();
+  const anchor = contextMenuState.anchor;
+  if (contextMenuState.placement === 'top' && anchor) {
+    // 上弹菜单：贴着触发按钮上方 6px，避免遮住按钮导致误触
+    pos.left = Math.max(4, Math.min(anchor.left, window.innerWidth - rect.width - 4));
+    pos.top = Math.max(4, Math.min(anchor.top - rect.height - 6, window.innerHeight - rect.height - 4));
+    return;
+  }
   pos.left = Math.max(4, Math.min(contextMenuState.x, window.innerWidth - rect.width - 4));
   pos.top = Math.max(4, Math.min(contextMenuState.y, window.innerHeight - rect.height - 4));
 };
 
 watch(
-  () => [contextMenuState.visible, contextMenuState.items, contextMenuState.x, contextMenuState.y],
+  () => [contextMenuState.visible, contextMenuState.items, contextMenuState.x, contextMenuState.y, contextMenuState.placement],
   async () => {
     sub.visible = false;
     if (!contextMenuState.visible) return;

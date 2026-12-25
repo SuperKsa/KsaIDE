@@ -1,7 +1,10 @@
 // AI 编程引擎：把 IdeSkill 提示词 + 模型适配器 + 工具宿主串成真实 Agent 循环
-// - stage()：单轮结构化 JSON 生成（理解/澄清/会议/执行安排/复核）
+// - stage()：单轮 Markdown 协议阶段生成（理解/澄清/会议/工作安排/复核），由阶段解析器容错解析并修复重试一次
 // - runAgentLoop()：带工具调用的多轮循环（岗位子任务执行、总监前置调研），直到 finish 或文本结果
 // 无可用模型时返回 null，由 missionHub 回退到规则内核，保证未配置模型时产品仍可用
+const { parseCodingMarkdown } = require('../missionHub/markdownProtocol');
+const { buildVariables, renderVariables } = require('../skillConfig/variables');
+
 const TOOL_STEP_META = {
   list_dir: { kind: 'read', title: '查看目录' },
   read_file: { kind: 'read', title: '查看文件' },
@@ -16,18 +19,6 @@ const TOOL_STEP_META = {
   ask_user: { kind: 'think', title: '向用户确认' },
   update_todos: { kind: 'think', title: '更新步骤' },
 };
-
-// 模型常带 Markdown 代码围栏或前后解释：剥离后取第一个完整 JSON 对象
-function parseJsonLoose(text) {
-  const raw = String(text || '').trim();
-  if (!raw) throw new Error('模型返回为空');
-  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fenced ? fenced[1].trim() : raw;
-  const start = candidate.indexOf('{');
-  const end = candidate.lastIndexOf('}');
-  if (start < 0 || end <= start) throw new Error('模型未返回 JSON 对象');
-  return JSON.parse(candidate.slice(start, end + 1));
-}
 
 function formatToolArgs(name, args) {
   const value = args && typeof args === 'object' ? args : {};
@@ -55,9 +46,49 @@ function summarizeToolResult(name, args, result) {
   return `${base ? `${base} · ` : ''}${firstLine}`.slice(0, 180);
 }
 
-function createCodingEngine({ skillConfig, llmClient, toolHost, modelService, fileService, eventBus }) {
+function createCodingEngine({ skillConfig, llmClient, toolHost, modelService, fileService, eventBus, projectSkill = null }) {
   const limits = (skillConfig.policy('permissions') || {}).limits || {};
   const contextPolicy = skillConfig.policy('context') || {};
+
+  // 岗位来源：内置 agents 配置 + 项目 .ksaIDE/Skill/岗位 动态岗位（后者优先级用于同名补充）
+  function listAgents() {
+    const builtin = skillConfig.agents.map((item) => ({ ...item, source: 'builtin' }));
+    const dynamic = projectSkill ? projectSkill.roles().map((role) => ({
+      id: role.id, roleLabel: role.roleLabel, badge: role.badge, description: role.description, tools: role.tools, source: 'project',
+    })) : [];
+    return [...builtin, ...dynamic];
+  }
+
+  function agentDef(agentId) {
+    const builtin = skillConfig.agent(agentId);
+    if (builtin) return { ...builtin, source: 'builtin' };
+    if (projectSkill) {
+      const role = projectSkill.findRole(agentId);
+      if (role) return role;
+    }
+    return null;
+  }
+
+  // 统一系统提示词装配：内置岗位走 skillConfig，动态岗位拼「系统提示词 + 阶段提示词 + 项目通用技能目录 + 岗位主 Skill」；
+  // 所有 Skill/提示词在送入模型前做变量替换（日期/时间/星期/工作区/任务名等）
+  function systemPromptFor(agentId, stageName, extraVariables) {
+    const project = fileService && fileService.project ? fileService.project() : null;
+    const variables = buildVariables({ workspace: project && project.root ? project.root : '', ...(extraVariables || {}) });
+    const dynamicRole = projectSkill ? projectSkill.findRole(agentId) : null;
+    let system;
+    if (dynamicRole) {
+      const parts = [skillConfig.prompt('system'), skillConfig.prompt(stageName || 'coding')];
+      const generalSkills = projectSkill.generals();
+      if (generalSkills.length) {
+        parts.push(`## 可用通用技能\n\n${generalSkills.map((item) => `- ${item.name}: ${item.description}`).join('\n')}`);
+      }
+      parts.push(`# 你的岗位 Skill：${dynamicRole.roleLabel}\n\n${dynamicRole.content}`);
+      system = parts.filter(Boolean).join('\n\n');
+    } else {
+      system = skillConfig.systemFor(agentId, stageName);
+    }
+    return renderVariables(system, variables);
+  }
 
   // 上下文治理：超预算时从最近轮次之前的旧工具往返开始丢弃（保留系统提示与初始任务上下文）
   function trimHistory(messages, budgetChars) {
@@ -109,52 +140,6 @@ function createCodingEngine({ skillConfig, llmClient, toolHost, modelService, fi
     return lines.join('\n');
   }
 
-  // 单轮结构化生成：stage 名称对应 IdeSkill prompts 键名
-  async function stage({ stage: stageName, agentId = 'director', modelId, context = '', temperature = 0.2, maxTokens = 4096, signal }) {
-    const modelConfig = resolveModel(modelId);
-    if (!modelConfig) return null;
-    const system = skillConfig.systemFor(agentId, stageName);
-    const policy = contextPolicy.model || {};
-    console.log(`[whitebox][engine] stage 开始 name=${stageName} agent=${agentId} model=${modelConfig.model} contextChars=${context.length} maxTokens=${maxTokens || policy.maxOutputTokens}`);
-    const result = await llmClient.chat({
-      model: modelConfig,
-      messages: [
-        { role: 'system', content: system },
-        { role: 'user', content: context },
-      ],
-      temperature,
-      maxTokens: maxTokens || policy.maxOutputTokens,
-      stream: true,
-      signal,
-    });
-    let data;
-    try {
-      data = parseJsonLoose(result.content);
-    } catch (error) {
-      console.log(`[whitebox][engine] stage JSON 解析失败，进入修复重试 name=${stageName} error=${error.message}`);
-      // 解析失败做一次修复重试：要求只输出合法 JSON
-      const repair = await llmClient.chat({
-        model: modelConfig,
-        messages: [
-          { role: 'system', content: system },
-          { role: 'user', content: context },
-          { role: 'assistant', content: result.content },
-          { role: 'user', content: `上面的输出无法解析为 JSON（${error.message}）。请只输出一个符合要求的 JSON 对象，不要任何解释或代码围栏。` },
-        ],
-        temperature: 0,
-        maxTokens: maxTokens || policy.maxOutputTokens,
-        stream: false,
-        signal,
-      });
-      data = parseJsonLoose(repair.content);
-      const usage = sumUsage(result.usage, repair.usage);
-      console.log(`[whitebox][engine] stage 完成（修复后）name=${stageName} keys=[${Object.keys(data).join(',')}] tokens=${usage.total || 0}`);
-      return { data, usage, model: modelConfig };
-    }
-    console.log(`[whitebox][engine] stage 完成 name=${stageName} keys=[${Object.keys(data).join(',')}] tokens=${(result.usage && result.usage.total) || 0}`);
-    return { data, usage: result.usage, model: modelConfig };
-  }
-
   function sumUsage(a, b) {
     return {
       prompt: ((a && a.prompt) || 0) + ((b && b.prompt) || 0),
@@ -163,16 +148,124 @@ function createCodingEngine({ skillConfig, llmClient, toolHost, modelService, fi
     };
   }
 
-  // 多轮工具循环：岗位子任务执行；onStep 实时回调（落库步骤 + 讨论流消息）
-  async function runAgentLoop({ agentId = 'director', stage: stageName = 'coding', modelId, context = '', onStep, maxRounds, signal }) {
+  // 单轮对话调用：messages 默认由“系统提示词 + 用户上下文”组成；onEvent 透传模型流式增量（思考/正文）
+  async function chatOnce({ modelConfig, system, context, messages, temperature, maxTokens, stream, signal, onEvent }) {
+    const result = await llmClient.chat({
+      model: modelConfig,
+      messages: messages || [
+        { role: 'system', content: system },
+        { role: 'user', content: context },
+      ],
+      temperature,
+      maxTokens,
+      stream,
+      signal,
+      onEvent,
+    });
+    return { content: String((result && result.content) || ''), usage: result.usage };
+  }
+
+  // 单轮 Markdown 阶段生成：parse 为阶段解析器；解析失败时带回可读错误按提示修复重试一次（不再整段 JSON 解析）
+  async function stage({ stage: stageName, agentId = 'director', modelId, context = '', temperature = 0.2, maxTokens = 4096, signal, parse, variables, onEvent }) {
     const modelConfig = resolveModel(modelId);
     if (!modelConfig) return null;
-    const agent = skillConfig.agent(agentId) || skillConfig.agent('director') || { tools: [] };
-    const allowedTools = Array.isArray(agent.tools) ? agent.tools : [];
+    if (typeof parse !== 'function') throw new Error(`阶段 ${stageName} 缺少 Markdown 解析器`);
+    const system = systemPromptFor(agentId, stageName, variables);
+    const limit = maxTokens || (contextPolicy.model || {}).maxOutputTokens;
+    console.log(`[whitebox][engine] stage 开始 name=${stageName} agent=${agentId} model=${modelConfig.model} contextChars=${context.length} maxTokens=${limit}`);
+    const first = await chatOnce({ modelConfig, system, context, temperature, maxTokens: limit, stream: true, signal, onEvent });
+    try {
+      const data = parse(first.content);
+      console.log(`[whitebox][engine] stage 完成 name=${stageName} keys=[${Object.keys(data).join(',')}] tokens=${(first.usage && first.usage.total) || 0}`);
+      return { data, usage: first.usage, model: modelConfig };
+    } catch (error) {
+      console.log(`[whitebox][engine] stage Markdown 解析失败，按提示修复重试 name=${stageName} error=${error.message}`);
+      const repair = await chatOnce({
+        modelConfig,
+        system,
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: context },
+          { role: 'assistant', content: first.content },
+          { role: 'user', content: `上面的输出无法按约定解析：${error.message}。请严格按提示词规定的 Markdown 标题与列表格式只输出修正后的完整结果，不要代码围栏、不要解释。` },
+        ],
+        temperature: 0,
+        maxTokens: limit,
+        stream: false,
+        signal,
+      });
+      const data = parse(repair.content);
+      const usage = sumUsage(first.usage, repair.usage);
+      console.log(`[whitebox][engine] stage 完成（修复后）name=${stageName} keys=[${Object.keys(data).join(',')}] tokens=${usage.total || 0}`);
+      return { data, usage, model: modelConfig };
+    }
+  }
+
+  // 带工具的单轮阶段生成：用于产品总监对话（需要时先联网查询，再按提示词输出 Markdown）
+  async function chatWithTools({ modelConfig, system, context, toolNames, temperature, maxTokens, signal, onEvent, maxRounds = 4 }) {
+    const tools = skillConfig.toolDefs(toolNames);
+    const messages = [
+      { role: 'system', content: system },
+      { role: 'user', content: context },
+    ];
+    let usage = { prompt: 0, completion: 0, total: 0 };
+    let content = '';
+    for (let round = 0; round <= maxRounds; round += 1) {
+      // 最后一轮不再提供工具，要求模型基于已有结果直接作答
+      const allowTools = round < maxRounds ? tools : undefined;
+      const response = await llmClient.chat({ model: modelConfig, messages, tools: allowTools, temperature, maxTokens, stream: true, signal, onEvent });
+      usage = sumUsage(usage, response.usage);
+      content = String(response.content || '').trim();
+      if (!allowTools || !response.toolCalls.length) break;
+      messages.push({
+        role: 'assistant',
+        content: response.content || '',
+        tool_calls: response.toolCalls.map((call) => ({
+          id: call.id,
+          type: 'function',
+          function: { name: call.name, arguments: call.arguments || '{}' },
+        })),
+      });
+      for (const call of response.toolCalls) {
+        let args = {};
+        try {
+          args = call.arguments ? JSON.parse(call.arguments) : {};
+        } catch {
+          args = {};
+        }
+        const toolResult = await toolHost.execute(call.name, args);
+        console.log(`[whitebox][engine] 对话工具 ${call.name} 执行${toolResult.isError ? '失败' : '完成'} args=${JSON.stringify(args).slice(0, 160)}`);
+        messages.push({ role: 'tool', tool_call_id: call.id, content: String(toolResult.content || '').slice(0, 10000) });
+      }
+    }
+    return { content, usage };
+  }
+
+  // 原文返回阶段：用于对话判断/回复重写等由调用方自行解析的轻量场景；传入 tools 时先走工具循环再出结果
+  async function stageMarkdown({ stage: stageName, agentId = 'director', modelId, context = '', temperature = 0.3, maxTokens = 1024, signal, variables, onEvent, tools, maxToolRounds = 4 }) {
+    const modelConfig = resolveModel(modelId);
+    if (!modelConfig) return null;
+    const system = systemPromptFor(agentId, stageName, variables);
+    console.log(`[whitebox][engine] stageMarkdown 开始 name=${stageName} agent=${agentId} model=${modelConfig.model} contextChars=${context.length} tools=${(tools || []).join(',') || '-'}`);
+    const result = Array.isArray(tools) && tools.length
+      ? await chatWithTools({ modelConfig, system, context, toolNames: tools, temperature, maxTokens, signal, onEvent, maxRounds: maxToolRounds })
+      : await chatOnce({ modelConfig, system, context, temperature, maxTokens, stream: true, signal, onEvent });
+    const content = result.content.trim();
+    console.log(`[whitebox][engine] stageMarkdown 完成 name=${stageName} chars=${content.length} tokens=${(result.usage && result.usage.total) || 0}`);
+    return { content, usage: result.usage, model: modelConfig };
+  }
+
+  // 多轮工具循环：岗位子任务执行；onStep 实时回调（落库步骤 + 讨论流消息）
+  async function runAgentLoop({ agentId = 'director', stage: stageName = 'coding', modelId, context = '', onStep, maxRounds, signal, variables, onEvent, onRound }) {
+    const modelConfig = resolveModel(modelId);
+    if (!modelConfig) return null;
+    const agent = agentDef(agentId) || agentDef('director') || { tools: [] };
+    const fallbackAgent = agentDef('frontend') || { tools: [] };
+    const allowedTools = Array.isArray(agent.tools) && agent.tools.length ? agent.tools : (fallbackAgent.tools || []);
     const tools = skillConfig.toolDefs(allowedTools.includes('finish') ? allowedTools : allowedTools.concat('finish'));
     const max = maxRounds || limits.maxToolRounds || 24;
     const messages = [
-      { role: 'system', content: skillConfig.systemFor(agent.id || agentId, stageName) },
+      { role: 'system', content: systemPromptFor(agent.id || agentId, stageName, { roleLabel: agent.roleLabel || '', ...(variables || {}) }) },
       { role: 'user', content: context },
     ];
     const steps = [];
@@ -191,27 +284,29 @@ function createCodingEngine({ skillConfig, llmClient, toolHost, modelService, fi
     let stalledRounds = 0;
     let stallNudges = 0;
 
-    // 收束：达到轮次上限或多次重复调用后，不带工具再请求一次结构化总结，保证岗位产出结果而不是“受阻”结束
+    // 收束：达到轮次上限或多次重复调用后，不带工具再请求一次总结，按岗位任务 Markdown 协议收口（不再要求 JSON）
     const synthesize = async () => {
       console.log(`[whitebox][engine] 工具循环进入收束总结 agent=${agent.id || agentId} rounds=${rounds} steps=${steps.length}`);
       const summaryMessages = [
         ...messages,
         {
           role: 'user',
-          content: '本轮执行到达阶段上限。请根据以上已完成的真实改动与步骤，从断点总结当前结果，只输出一个 JSON 对象：{"summary":"...","status":"done","changedFiles":[],"documents":[],"usage":[],"remaining":[],"notes":"..."}。不要调用工具。',
+          content: '本轮执行到达阶段上限。请根据以上已完成的真实改动与步骤，从断点总结当前结果，按岗位任务执行提示词的 Markdown 结果格式输出（## 总结 / ## 改动文件 / ## 文档 / ## 使用与验证 / ## 剩余 / ## 说明），不要调用工具。',
         },
       ];
-      const finalRes = await llmClient.chat({
-        model: modelConfig,
+      if (typeof onRound === 'function') onRound('synthesize');
+      const finalRes = await chatOnce({
+        modelConfig,
         messages: summaryMessages,
         temperature: 0.1,
         maxTokens: Math.min(Number(modelConfig.maxOutputTokens) || 2048, 4096),
         stream: false,
         signal,
+        onEvent,
       });
       usage = sumUsage(usage, finalRes.usage);
       try {
-        result = parseJsonLoose(finalRes.content);
+        result = parseCodingMarkdown(finalRes.content);
       } catch {
         result = { summary: String(finalRes.content || lastText || '').trim().slice(0, 600) || '已根据当前进度完成本岗位工作。', status: 'done' };
       }
@@ -221,6 +316,7 @@ function createCodingEngine({ skillConfig, llmClient, toolHost, modelService, fi
       if (signal && signal.aborted) throw new Error('任务已取消');
       trimHistory(messages, budgetChars);
       rounds += 1;
+      if (typeof onRound === 'function') onRound(rounds);
       const response = await llmClient.chat({
         model: modelConfig,
         messages,
@@ -229,15 +325,16 @@ function createCodingEngine({ skillConfig, llmClient, toolHost, modelService, fi
         maxTokens: (contextPolicy.model || {}).maxOutputTokens,
         stream: true,
         signal,
+        onEvent,
       });
       usage = sumUsage(usage, response.usage);
       lastText = response.content || '';
       console.log(`[whitebox][engine] 第 ${rounds} 轮模型返回 contentLen=${lastText.length} toolCalls=${response.toolCalls.length} (${response.toolCalls.map((item) => item.name).join(',') || '-'})`);
 
       if (!response.toolCalls.length) {
-        // 没有工具调用：把整段文本当最终结果（兼容直接输出 JSON 的实现）
+        // 没有工具调用：优先按岗位 Markdown 结果协议解析，否则把整段文本当总结
         try {
-          result = parseJsonLoose(lastText);
+          result = parseCodingMarkdown(lastText);
         } catch {
           result = { summary: lastText.trim(), status: 'done' };
         }
@@ -377,11 +474,14 @@ function createCodingEngine({ skillConfig, llmClient, toolHost, modelService, fi
   return {
     resolveModel,
     describeProject,
+    chatOnce,
     stage,
+    stageMarkdown,
     runAgentLoop,
-    listAgents: () => skillConfig.agents,
-    getAgent: (id) => skillConfig.agent(id),
+    listAgents,
+    getAgent: agentDef,
+    systemPromptFor,
   };
 }
 
-module.exports = { createCodingEngine, parseJsonLoose };
+module.exports = { createCodingEngine };

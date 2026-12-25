@@ -10,6 +10,7 @@ import NoticeModal from '@/components/modals/NoticeModal.vue';
 import Resizer from '@/components/common/Resizer.vue';
 import ContextMenuHost from '@/components/common/ContextMenuHost.vue';
 import ModalHost from '@/components/common/ModalHost.vue';
+import ApprovalHost from '@/components/common/ApprovalHost.vue';
 import TitleBar from '@/views/TitleBar.vue';
 import LeftPane from '@/views/LeftPane.vue';
 import RightPane from '@/views/RightPane.vue';
@@ -142,6 +143,7 @@ onBeforeUnmount(() => {
     />
     <RightPane />
   </main>
+  <ApprovalHost />
   <ContextMenuHost />
   <ModalHost />
 </template>

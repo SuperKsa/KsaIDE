@@ -1,7 +1,7 @@
 // 应用状态仓（Pinia）：core REST 为真值——项目 / 讨论（按项目隔离）/ 消息 / 模型 / 主卡片 / 审批 / 发送框队列
 // 事件只触发增量拉取或合并；视图只读 store，不直接操作 DOM 数据
 import { defineStore } from 'pinia';
-import { getJson, postJson, postStrict } from '@/api/client.js';
+import { getJson, postJson, postStrict, putStrict } from '@/api/client.js';
 
 const moveItem = (list, from, to) => {
   if (from < 0 || from >= list.length || to < 0 || to >= list.length) return [...list];
@@ -10,12 +10,8 @@ const moveItem = (list, from, to) => {
   return next;
 };
 
-const pickActiveTask = (tasks, preferredId) => {
-  if (preferredId && tasks.some((task) => task.id === preferredId)) return preferredId;
-  const running = tasks.filter((task) => task.status === 'running');
-  const pool = running.length ? running : tasks;
-  if (!pool.length) return null;
-  return pool.reduce((latest, task) => (task.updatedAt > latest.updatedAt ? task : latest)).id;
+const readRememberedDiscussions = () => {
+  try { return JSON.parse(localStorage.getItem('solo.activeDiscussionByProject') || '{}') || {}; } catch { return {}; }
 };
 
 export const useAppStore = defineStore('app', {
@@ -33,12 +29,6 @@ export const useAppStore = defineStore('app', {
     coreLoaded: false,
     coreStatus: 'connecting', // connecting | ready | timeout
 
-    // core 任务 / Agent / 会话（发送框 Agent 与停止态沿用）
-    tasks: [],
-    agents: [],
-    sessions: [],
-    activeTaskId: null,
-
     // 主卡片 / 任务看板（按当前项目隔离）
     missions: [],
     boardMissionId: null,
@@ -51,22 +41,23 @@ export const useAppStore = defineStore('app', {
     discussionsLoading: false,
     messages: {},
     messagesLoading: false,
-    submeetings: {},
     meetingDetails: {},
+    subMessages: {}, // 子沟通区现场对话缓存：key = missionId:subtaskId
+    streams: {}, // AI 流式输出实时缓存：key = streamId，值含 { scope, targetId, speaker, text, reasoning, active, error }
     activeDiscussionId: null,
-    activeSubmeetingId: null,
     discussionHistory: [],
-    activeDiscussionByProject: {},
+    activeDiscussionByProject: readRememberedDiscussions(),
 
     // 发送框 / 模型
-    autoApprove: false,
-    selectedAgent: 'coder',
+    approvalMode: 'manual', // 三档审批：manual 手动 / auto 自动 / full 完全
+    autoApprove: false, // 兼容旧字段：非手动模式即为 true
+    skillCatalog: [], // 内置 IdeSkill + 项目 .ksaIDE/Skill 的技能清单（+ 菜单「技能」子菜单展示）
     models: [],
     selectedModel: localStorage.getItem('solo.selectedModel') || null,
     composerQueue: [],
 
     // 布局与右列视图
-    leftWidth: Number(localStorage.getItem('solo.leftWidth')) || 420,
+    leftWidth: Number(localStorage.getItem('solo.leftWidth')) || 480,
     rightMainView: 'editor', // editor | board | settings
     settingsSection: 'models', // models | editor
     settingsModelDialogTick: 0,
@@ -75,19 +66,6 @@ export const useAppStore = defineStore('app', {
   }),
 
   getters: {
-    activeTask: (state) => state.tasks.find((task) => task.id === state.activeTaskId) || null,
-    mainSession(state) {
-      const task = this.activeTask;
-      if (!task) return null;
-      const own = state.sessions.filter((session) => session.taskId === task.id);
-      return (
-        own.find((session) => session.status === 'running') ||
-        own.find((session) => session.status === 'paused') ||
-        own.find((session) => session.status === 'pending') ||
-        own[0] ||
-        null
-      );
-    },
     // 当前讨论对应的最新主卡片：沟通区按讨论隔离（任务看板仍展示项目下全部卡片）
     activeMission(state) {
       const discussionId = state.activeDiscussionId;
@@ -108,8 +86,6 @@ export const useAppStore = defineStore('app', {
     visibleDiscussions: (state) => state.discussions.filter((item) => item.status === 'open'),
     activeDiscussion: (state) => state.discussions.find((item) => item.id === state.activeDiscussionId) || null,
     currentMessages: (state) => state.messages[state.activeDiscussionId] || [],
-    currentSubmeetings: (state) => state.submeetings[state.activeDiscussionId] || [],
-    activeSubmeeting: (state) => (state.submeetings[state.activeDiscussionId] || []).find((item) => item.id === state.activeSubmeetingId) || null,
     enabledModels: (state) => state.models.filter((model) => model.enabled !== false),
     selectedModelInfo: (state) => state.models.find((model) => model.id === state.selectedModel) || null,
     boardMission: (state) => state.missions.find((mission) => mission.id === state.boardMissionId) || null,
@@ -131,7 +107,7 @@ export const useAppStore = defineStore('app', {
       || null,
     boardMissions: (state) => state.missions.filter((mission) => {
       const statusOk = state.boardStatusFilter === 'all'
-        || (state.boardStatusFilter === 'active' && ['clarifying', 'meeting', 'running', 'paused'].includes(mission.status))
+        || (state.boardStatusFilter === 'active' && ['clarifying', 'meeting', 'planning', 'running', 'paused'].includes(mission.status))
         || mission.status === state.boardStatusFilter;
       const roleOk = state.boardRoleFilter === 'all'
         || (mission.roles || []).some((role) => role.code === state.boardRoleFilter)
@@ -177,11 +153,11 @@ export const useAppStore = defineStore('app', {
     },
 
     loadCore() {
-      Promise.all([getJson(this.coreLan, '/api/tasks'), getJson(this.coreLan, '/api/agents'), getJson(this.coreLan, '/api/sessions')])
-        .then(([tasks, agents, sessions]) => this.applySnapshot({ tasks, agents, sessions }))
-        .catch((error) => console.error('[appStore]', error));
       this.syncApprovals();
-      getJson(this.coreLan, '/api/approvals/auto').then((flag) => { if (flag) this.autoApprove = flag.enabled; }).catch(() => {});
+      getJson(this.coreLan, '/api/approvals/mode').then((flag) => {
+        if (flag && flag.mode) this.approvalMode = flag.mode;
+        if (flag) this.autoApprove = !!flag.autoApprove;
+      }).catch(() => {});
       this.syncModels().catch((error) => console.error('[appStore]', error));
       getJson(this.coreLan, '/api/projects').then((data) => {
         const before = this.activeProjectId;
@@ -190,28 +166,15 @@ export const useAppStore = defineStore('app', {
       }).catch((error) => console.error('[appStore]', error));
     },
 
-    applySnapshot({ tasks, agents, sessions }) {
-      this.activeTaskId = pickActiveTask(tasks || [], this.activeTaskId);
-      this.tasks = tasks || [];
-      this.agents = agents || [];
-      this.sessions = sessions || [];
-    },
-
     async syncApprovals() {
       if (!this.coreLan) return;
       const list = await getJson(this.coreLan, '/api/approvals');
       this.approvals = list || [];
     },
-    async syncAgents() {
+    async syncSkillCatalog() {
       if (!this.coreLan) return;
-      this.agents = (await getJson(this.coreLan, '/api/agents')) || [];
-    },
-    syncTasks(preferredId = null) {
-      if (!this.coreLan) return;
-      getJson(this.coreLan, '/api/tasks').then((tasks) => {
-        this.activeTaskId = pickActiveTask(tasks, preferredId || this.activeTaskId);
-        this.tasks = tasks || [];
-      });
+      const summary = await getJson(this.coreLan, '/api/ide-skill').catch(() => null);
+      this.skillCatalog = summary && Array.isArray(summary.skills) ? summary.skills : [];
     },
 
     // —— 主卡片 ——
@@ -233,14 +196,32 @@ export const useAppStore = defineStore('app', {
       const list = await getJson(this.coreLan, `/api/missions/${missionId}/work${query}`);
       return Array.isArray(list) ? list : [];
     },
+    // —— 子沟通区（用户 ↔ 岗位执行人）：按 missionId:subtaskId 缓存现场对话 ——
+    async loadSubMessages(missionId, subtaskId) {
+      if (!this.coreLan || !missionId || !subtaskId) return [];
+      const key = `${missionId}:${subtaskId}`;
+      const list = await getJson(this.coreLan, `/api/missions/${missionId}/subtasks/${subtaskId}/messages`);
+      const rows = Array.isArray(list) ? list : [];
+      this.subMessages = { ...this.subMessages, [key]: rows };
+      return rows;
+    },
+    async sendSubMessage(missionId, subtaskId, content, quote = null) {
+      if (!this.coreLan || !missionId || !subtaskId) return [];
+      const key = `${missionId}:${subtaskId}`;
+      const list = await postJson(this.coreLan, `/api/missions/${missionId}/subtasks/${subtaskId}/messages`, { content, quote });
+      const rows = Array.isArray(list) ? list : [];
+      this.subMessages = { ...this.subMessages, [key]: rows };
+      return rows;
+    },
+    // 主沟通区消息重试：仅重生成该条产品总监回复文本
+    async retryMessage(messageId) {
+      if (!this.coreLan || !messageId) return null;
+      const message = await postJson(this.coreLan, `/api/messages/${messageId}/retry`, {});
+      if (message && message.id) this.syncMessages(this.activeDiscussionId, { silent: true });
+      return message;
+    },
 
     // —— 讨论室 ——
-    mergeSession(session) {
-      const exists = this.sessions.some((item) => item.id === session.id);
-      this.sessions = exists
-        ? this.sessions.map((item) => (item.id === session.id ? session : item))
-        : [...this.sessions, session];
-    },
     mergeDiscussionOrder(local, incoming) {
       const ids = local.map((item) => item.id);
       const known = incoming.filter((item) => ids.includes(item.id)).sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
@@ -269,34 +250,6 @@ export const useAppStore = defineStore('app', {
         if (seq && this.activeDiscussionId === discussionId) this.messagesLoading = false;
       }
     },
-    mergeSubmeeting(detail) {
-      if (!detail || !detail.id || !detail.discussionId) return;
-      const list = this.submeetings[detail.discussionId] || [];
-      const exists = list.some((item) => item.id === detail.id);
-      const nextList = exists
-        ? list.map((item) => (item.id === detail.id ? { ...item, ...detail } : item))
-        : [...list, detail];
-      this.submeetings = { ...this.submeetings, [detail.discussionId]: nextList };
-    },
-    syncSubmeeting(submeetingId) {
-      if (!submeetingId || !this.coreLan) return;
-      getJson(this.coreLan, `/api/submeetings/${submeetingId}`).then((detail) => this.mergeSubmeeting(detail));
-    },
-    syncSubmeetings(discussionId) {
-      if (!discussionId || !this.coreLan) return;
-      getJson(this.coreLan, `/api/discussions/${discussionId}/submeetings`).then((items) => {
-        if (this.activeDiscussionId !== discussionId) return;
-        const prev = this.submeetings[discussionId] || [];
-        const merged = items.map((item) => {
-          const old = prev.find((entry) => entry.id === item.id);
-          return old && old.transcript ? { ...old, ...item, transcript: old.transcript } : item;
-        });
-        this.submeetings = { ...this.submeetings, [discussionId]: merged };
-        merged
-          .filter((item) => item.kind === 'meeting' || item.id === this.activeSubmeetingId || !item.transcript)
-          .forEach((item) => this.syncSubmeeting(item.id));
-      });
-    },
     async syncDiscussions(preferredId = null) {
       const projectId = this.activeProjectId;
       if (!projectId || !this.coreLan) {
@@ -313,16 +266,18 @@ export const useAppStore = defineStore('app', {
         let activeDiscussionId = null;
         if (open.some((item) => item.id === preferred)) activeDiscussionId = preferred;
         else if (open.some((item) => item.id === remembered)) activeDiscussionId = remembered;
-        else if (open.length) activeDiscussionId = open[0].id;
+        else if (open.length) {
+          // 首次打开且无记忆时，优先最近有消息的讨论，避免重开应用后落到空的“主讨论”
+          const latest = open.slice().sort((a, b) => (b.lastMessageAt || b.updatedAt || b.createdAt || 0) - (a.lastMessageAt || a.updatedAt || a.createdAt || 0))[0];
+          activeDiscussionId = latest.id;
+        }
         const hadMessages = activeDiscussionId ? !!this.messages[activeDiscussionId] : false;
-        const hadSubs = activeDiscussionId ? !!this.submeetings[activeDiscussionId] : false;
         this.discussions = discussions;
         this.activeDiscussionId = activeDiscussionId;
         this.discussionsLoading = false;
         if (activeDiscussionId) {
-          this.activeDiscussionByProject = { ...this.activeDiscussionByProject, [projectId]: activeDiscussionId };
+          this.rememberActiveDiscussion(projectId, activeDiscussionId);
           this.syncMessages(activeDiscussionId, { silent: hadMessages });
-          if (!hadSubs) this.syncSubmeetings(activeDiscussionId);
         }
       } catch {
         this.discussionsLoading = false;
@@ -362,7 +317,6 @@ export const useAppStore = defineStore('app', {
       const projectId = this.activeProjectId;
       this.discussions = [];
       this.activeDiscussionId = null;
-      this.activeSubmeetingId = null;
       this.discussionHistory = [];
       this.messages = {};
       this.missions = [];
@@ -370,6 +324,7 @@ export const useAppStore = defineStore('app', {
       this.boardSubtaskId = null;
       this.messagesLoading = false;
       this.discussionsLoading = !!projectId;
+      this.syncSkillCatalog();
       if (!projectId) return;
       this.loadDiscussions();
       this.syncMissions();
@@ -424,18 +379,22 @@ export const useAppStore = defineStore('app', {
     },
 
     // —— 讨论区动作 ——
+    rememberActiveDiscussion(projectId, id) {
+      if (!projectId || !id) return;
+      const next = { ...this.activeDiscussionByProject, [projectId]: id };
+      this.activeDiscussionByProject = next;
+      try { localStorage.setItem('solo.activeDiscussionByProject', JSON.stringify(next)); } catch { /* 存储不可用时忽略 */ }
+    },
     switchDiscussion(id) {
       if (!id || this.activeDiscussionId === id) return;
       const history = this.activeDiscussionId
         ? [...this.discussionHistory.filter((item) => item !== id && item !== this.activeDiscussionId), this.activeDiscussionId]
         : this.discussionHistory;
       this.activeDiscussionId = id;
-      this.activeSubmeetingId = null;
       this.discussionHistory = history;
       this.messagesLoading = true;
-      this.activeDiscussionByProject = { ...this.activeDiscussionByProject, [this.activeProjectId]: id };
+      this.rememberActiveDiscussion(this.activeProjectId, id);
       this.syncMessages(id);
-      this.syncSubmeetings(id);
     },
     addDiscussion() {
       if (!this.activeProjectId) return;
@@ -467,11 +426,9 @@ export const useAppStore = defineStore('app', {
           this.discussionHistory = this.discussionHistory.filter((item) => item !== id);
           if (nextId && nextId !== this.activeDiscussionId) {
             this.activeDiscussionId = nextId;
-            this.activeSubmeetingId = null;
             this.messagesLoading = true;
-            this.activeDiscussionByProject = { ...this.activeDiscussionByProject, [this.activeProjectId]: nextId };
+            this.rememberActiveDiscussion(this.activeProjectId, nextId);
             this.syncMessages(nextId);
-            if (!this.submeetings[nextId]) this.syncSubmeetings(nextId);
           }
           this.syncDiscussions(nextId);
         })
@@ -483,12 +440,10 @@ export const useAppStore = defineStore('app', {
         .then(() => {
           if (this.activeDiscussionId !== id) {
             this.activeDiscussionId = id;
-            this.activeSubmeetingId = null;
             this.messagesLoading = true;
             this.discussionHistory = [];
-            this.activeDiscussionByProject = { ...this.activeDiscussionByProject, [this.activeProjectId]: id };
+            this.rememberActiveDiscussion(this.activeProjectId, id);
             this.syncMessages(id);
-            this.syncSubmeetings(id);
           }
           this.syncDiscussions(id);
         })
@@ -506,7 +461,6 @@ export const useAppStore = defineStore('app', {
           ? [...this.discussionHistory.filter((item) => item !== activeId), this.activeDiscussionId]
           : this.discussionHistory;
         this.syncMessages(activeId);
-        this.syncSubmeetings(activeId);
       }
     },
     withdrawMessage(messageId) {
@@ -653,6 +607,45 @@ export const useAppStore = defineStore('app', {
         return mission;
       }).catch((error) => { console.error('[appStore]', error); });
     },
+    // —— 主卡片批次：理解复述编辑保存 / 重新生成（错误向组件传播以给出反馈） ——
+    saveUnderstanding(missionId, lines) {
+      return putStrict(this.coreLan, `/api/missions/${missionId}/understanding`, { lines }).then((mission) => {
+        this.missions = this.missions.map((item) => (item.id === mission.id ? mission : item));
+        return mission;
+      });
+    },
+    regenerateUnderstanding(missionId) {
+      return postStrict(this.coreLan, `/api/missions/${missionId}/understanding/regenerate`, {}).then((mission) => {
+        this.missions = this.missions.map((item) => (item.id === mission.id ? mission : item));
+        return mission;
+      });
+    },
+    // —— 工作安排：保存框架（排序/岗位/依赖/细节）/ 确认后开工 ——
+    saveWorkPlan(missionId, payload) {
+      return putStrict(this.coreLan, `/api/missions/${missionId}/plan`, payload).then((mission) => {
+        this.missions = this.missions.map((item) => (item.id === mission.id ? mission : item));
+        return mission;
+      });
+    },
+    confirmWorkPlan(missionId) {
+      return postStrict(this.coreLan, `/api/missions/${missionId}/plan/confirm`, {}).then((mission) => {
+        this.missions = this.missions.map((item) => (item.id === mission.id ? mission : item));
+        return mission;
+      });
+    },
+    // —— 后续启动建议：整体保存（排序/补充）/ 启动单条 ——
+    saveFollowUps(missionId, items) {
+      return putStrict(this.coreLan, `/api/missions/${missionId}/followups`, { items }).then((mission) => {
+        this.missions = this.missions.map((item) => (item.id === mission.id ? mission : item));
+        return mission;
+      });
+    },
+    startFollowUp(missionId, itemId) {
+      return postStrict(this.coreLan, `/api/missions/${missionId}/followups/${encodeURIComponent(itemId)}/start`, {}).then((mission) => {
+        this.missions = this.missions.map((item) => (item.id === mission.id ? mission : item));
+        return mission;
+      });
+    },
     forkMission(missionId) {
       return postStrict(this.coreLan, `/api/missions/${missionId}/fork`, {}).then((mission) => {
         this.missions = [mission, ...this.missions];
@@ -669,77 +662,96 @@ export const useAppStore = defineStore('app', {
       localStorage.setItem('solo.leftWidth', String(value));
     },
 
-    // —— 子会议 ——
-    openSubmeeting(submeetingId) {
-      this.activeSubmeetingId = submeetingId;
-      this.syncSubmeeting(submeetingId);
+    // —— 会议讨论（任务看板会议详情 + 续聊/发言操作）——
+    // 会议续聊：用户发言立即落库返回；AI 回复经 missionStream 流式到达并广播 submeetingUpdated
+    async sendMeetingMessage(submeetingId, content, quote = null) {
+      if (!this.coreLan || !submeetingId) return null;
+      const detail = await postJson(this.coreLan, `/api/submeetings/${submeetingId}/messages`, { content, quote });
+      if (detail && detail.id) this.meetingDetails = { ...this.meetingDetails, [detail.id]: detail };
+      return detail;
     },
-    closeSubmeeting() {
-      this.activeSubmeetingId = null;
+    async regenerateMeetingUtterance(submeetingId, utteranceId) {
+      if (!this.coreLan || !submeetingId || !utteranceId) return null;
+      const detail = await postJson(this.coreLan, `/api/submeetings/${submeetingId}/utterances/${utteranceId}/regenerate`, {});
+      if (detail && detail.id) this.meetingDetails = { ...this.meetingDetails, [detail.id]: detail };
+      return detail;
     },
-    speakSubmeeting(content) {
-      return this.speakMeeting(this.activeSubmeetingId, content);
-    },
-    pauseMeeting(submeetingId) {
-      if (!submeetingId) return;
-      postJson(this.coreLan, `/api/submeetings/${submeetingId}/pause`, {}).then((detail) => {
-        if (detail && detail.id) this.mergeSubmeeting(detail);
-      });
-    },
-    resumeMeeting(submeetingId) {
-      if (!submeetingId) return;
-      postJson(this.coreLan, `/api/submeetings/${submeetingId}/resume`, {}).then((detail) => {
-        if (detail && detail.id) this.mergeSubmeeting(detail);
-      });
-    },
-    speakMeeting(submeetingId, content) {
-      const trimmed = (content || '').trim();
-      if (!trimmed || !submeetingId) return;
-      return postJson(this.coreLan, `/api/submeetings/${submeetingId}/speak`, { content: trimmed }).then((detail) => {
-        if (detail && detail.id) this.mergeSubmeeting(detail);
-        this.syncSubmeeting(submeetingId);
-      });
-    },
-    concludeSubmeeting(conclusion) {
-      const submeetingId = this.activeSubmeetingId;
-      postJson(this.coreLan, `/api/submeetings/${submeetingId}/conclude`, { conclusion }).then(() => {
-        this.syncSubmeetings(this.activeDiscussionId);
-        this.syncSubmeeting(submeetingId);
-      });
+    async deleteMeetingUtterance(submeetingId, utteranceId) {
+      if (!this.coreLan || !submeetingId || !utteranceId) return null;
+      const detail = await postJson(this.coreLan, `/api/submeetings/${submeetingId}/utterances/${utteranceId}/delete`, {});
+      if (detail && detail.id) this.meetingDetails = { ...this.meetingDetails, [detail.id]: detail };
+      return detail;
     },
 
-    // —— 审批 / Agent ——
-    toggleAutoApprove() {
-      const next = !this.autoApprove;
-      this.autoApprove = next;
-      postJson(this.coreLan, '/api/approvals/auto', { enabled: next }).then((flag) => {
-        if (flag) this.autoApprove = flag.enabled;
+    // —— 审批 ——
+    setApprovalMode(mode) {
+      if (!['manual', 'auto', 'full'].includes(mode)) return Promise.resolve();
+      this.approvalMode = mode;
+      this.autoApprove = mode !== 'manual';
+      return postJson(this.coreLan, '/api/approvals/mode', { mode }).then((flag) => {
+        if (flag && flag.mode) this.approvalMode = flag.mode;
+        if (flag) this.autoApprove = flag.autoApprove !== false && flag.mode !== 'manual';
+        return flag;
+      }).catch((error) => {
+        console.error('[appStore] 切换审批模式失败:', error);
+        return null;
       });
+    },
+    toggleAutoApprove() {
+      const next = this.approvalMode === 'manual' ? 'auto' : 'manual';
+      return this.setApprovalMode(next);
     },
     decideApproval(id, approved) {
       postJson(this.coreLan, `/api/approvals/${id}/decide`, { approved }).then(() => this.syncApprovals());
     },
-    createAgent(name, role) {
-      if (!name) return;
-      postJson(this.coreLan, '/api/agents', { name, role: role || 'coder' }).then((agent) => {
-        if (!agent) return;
-        this.syncAgents().then(() => { this.selectedAgent = agent.id; });
-      });
-    },
-    selectAgent(id) {
-      this.selectedAgent = id;
+
+    // 流式增量合并：start/reset 清空，delta 追加，done/error 保留最终文本并延迟清理
+    applyStreamChunk(chunk) {
+      const id = chunk && chunk.streamId;
+      if (!id) return;
+      const prev = this.streams[id] || {};
+      if (chunk.kind === 'start' || chunk.kind === 'reset') {
+        this.streams = { ...this.streams, [id]: { ...prev, ...chunk, text: chunk.text || '', reasoning: chunk.reasoning || '', active: true, error: '' } };
+        return;
+      }
+      if (chunk.kind === 'delta') {
+        this.streams = {
+          ...this.streams,
+          [id]: {
+            ...prev,
+            ...chunk,
+            text: `${prev.text || ''}${chunk.text || ''}`,
+            reasoning: `${prev.reasoning || ''}${chunk.reasoning || ''}`,
+            active: true,
+          },
+        };
+        return;
+      }
+      if (chunk.kind === 'done' || chunk.kind === 'error') {
+        const next = {
+          ...prev,
+          ...chunk,
+          text: chunk.text !== undefined ? chunk.text : (prev.text || ''),
+          reasoning: chunk.reasoning !== undefined ? chunk.reasoning : (prev.reasoning || ''),
+          active: false,
+        };
+        this.streams = { ...this.streams, [id]: next };
+        const cleanupMs = chunk.kind === 'error' ? 4000 : 900;
+        setTimeout(() => {
+          if (this.streams[id] && this.streams[id].active === false && this.streams[id].ts === next.ts) {
+            const copy = { ...this.streams };
+            delete copy[id];
+            this.streams = copy;
+          }
+        }, cleanupMs);
+      }
     },
 
     // —— core 事件总入口 ——
     handleCoreEvent(payload) {
       this.setCoreLan(payload.local || payload.lan);
-      if (payload.event === 'taskCreated') {
-        this.syncTasks(payload.data.id);
-      } else if (payload.event === 'taskUpdated' || payload.event === 'subtaskAdvanced') {
-        this.syncTasks();
-      } else if (payload.event === 'sessionStateChanged') {
-        this.mergeSession(payload.data);
-        this.syncTasks();
+      if (payload.event === 'missionStream') {
+        this.applyStreamChunk(payload.data || {});
       } else if (payload.event === 'missionCreated' || payload.event === 'missionUpdated') {
         const mission = payload.data;
         if (!mission || mission.projectId !== this.activeProjectId) return;
@@ -751,24 +763,22 @@ export const useAppStore = defineStore('app', {
         this.syncApprovals();
       } else if (payload.event === 'discussionCreated') {
         if (payload.data.projectId === this.activeProjectId) this.syncDiscussions(payload.data.id);
-      } else if (payload.event === 'messageSent' || payload.event === 'messageWithdrawn') {
+      } else if (payload.event === 'messageSent' || payload.event === 'messageUpdated' || payload.event === 'messageWithdrawn') {
         if (payload.data.discussionId === this.activeDiscussionId) this.syncMessages(this.activeDiscussionId, { silent: true });
-      } else if (payload.event === 'submeetingConvened' || payload.event === 'submeetingConcluded') {
-        if (payload.data.id) {
+        const meta = payload.data && payload.data.meta;
+        if ((payload.event === 'messageSent' || payload.event === 'messageUpdated') && meta && meta.subChat && meta.missionId && meta.missionSubtaskId) {
+          const key = `${meta.missionId}:${meta.missionSubtaskId}`;
+          if (this.boardMissionId === meta.missionId && this.boardSubtaskId === meta.missionSubtaskId) {
+            this.loadSubMessages(meta.missionId, meta.missionSubtaskId).catch(() => {});
+          } else if (this.subMessages[key]) {
+            this.loadSubMessages(meta.missionId, meta.missionSubtaskId).catch(() => {});
+          }
+        }
+      } else if (payload.event === 'submeetingConvened' || payload.event === 'submeetingUpdated' || payload.event === 'submeetingConcluded') {
+        // 会议详情（任务看板会议聊天与主卡片最新消息）随会议事件实时更新
+        if (payload.data && payload.data.id) {
           this.meetingDetails = { ...this.meetingDetails, [payload.data.id]: { ...(this.meetingDetails[payload.data.id] || {}), ...payload.data } };
         }
-        if (payload.data.discussionId !== this.activeDiscussionId) return;
-        this.mergeSubmeeting(payload.data);
-        this.syncSubmeetings(payload.data.discussionId);
-        if (payload.data.id === this.activeSubmeetingId) this.syncSubmeeting(payload.data.id);
-      } else if (payload.event === 'submeetingUpdated') {
-        if (payload.data.id) {
-          this.meetingDetails = { ...this.meetingDetails, [payload.data.id]: { ...(this.meetingDetails[payload.data.id] || {}), ...payload.data } };
-        }
-        if (payload.data.discussionId !== this.activeDiscussionId) return;
-        this.mergeSubmeeting(payload.data);
-        this.syncSubmeetings(payload.data.discussionId);
-        this.syncSubmeeting(payload.data.id);
       } else if (payload.event === 'projectChanged') {
         this.applyProjectSnapshot(payload.data);
       } else if (payload.event === 'modelChanged') {

@@ -2,10 +2,11 @@
 // 左侧沟通区（真实数据）：用户指令气泡 + 主卡片（公共 TaskCard）
 // 主卡片由后端 mission 视图字段驱动：位于最近一条用户指令下方；后续指令更新卡片并随锚点下移
 // 选中文字仍可浮动【添加到对话】插入发送框引用样式
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { useAppStore } from '@/stores/appStore.js';
 import { openMissionDoc } from '@/lib/openDoc.js';
 import TaskCard from '@/components/common/TaskCard.vue';
+import ChatMessage from '@/components/common/ChatMessage.vue';
 
 const appStore = useAppStore();
 
@@ -57,6 +58,57 @@ const streamItems = computed(() => {
   return items;
 });
 
+// —— 消息流滚动：默认跟随最新内容；用户上翻阅读历史后不打断，发送新消息时回到底部 ——
+const stickToBottom = ref(true);
+const nearBottom = () => {
+  const el = listEl.value;
+  return !el || (el.scrollHeight - el.scrollTop - el.clientHeight) < 90;
+};
+const scrollToBottom = (smooth = false) => {
+  const el = listEl.value;
+  if (!el) return;
+  el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+};
+const onListScroll = () => { stickToBottom.value = nearBottom(); };
+watch(() => appStore.activeDiscussionId, async () => {
+  stickToBottom.value = true;
+  await nextTick();
+  scrollToBottom();
+});
+// 主沟通区 AI 流式气泡（triage 等待 / 重试时的气泡；重试消息本身由 messageStream 绑定到原消息）
+const chatStreams = computed(() => Object.values(appStore.streams)
+  .filter((stream) => stream.scope === 'chat' && stream.targetId === appStore.activeDiscussionId)
+  .filter((stream) => !(stream.retrying && stream.messageId))
+  .sort((a, b) => (a.ts || 0) - (b.ts || 0)));
+const streamSignature = computed(() => chatStreams.value.map((stream) => `${stream.streamId}:${(stream.text || '').length}:${(stream.reasoning || '').length}:${stream.active}`).join('|'));
+const messageStream = (message) => {
+  if (!message || !message.id) return null;
+  return Object.values(appStore.streams)
+    .find((stream) => stream.scope === 'chat' && stream.targetId === appStore.activeDiscussionId && stream.messageId === message.id) || null;
+};
+const quoteMessage = (message) => {
+  if (!message || !message.content) return;
+  appStore.addToComposer('quote', { text: message.content, source: message.role === 'user' ? '用户' : (message.speaker || '产品总监') });
+};
+const retryMessage = (message) => {
+  if (!message || !message.id) return;
+  appStore.retryMessage(message.id).catch(() => {});
+};
+watch(() => [visibleMessages.value.length, streamItems.value.length, chatStreams.value.length, streamSignature.value], async (next, prev) => {
+  const added = !prev || next[0] > prev[0] || next[1] > prev[1] || next[2] > prev[2] || next[3] !== prev[3];
+  if (!added) return;
+  const lastMessage = visibleMessages.value[visibleMessages.value.length - 1];
+  if (lastMessage && lastMessage.role === 'user') stickToBottom.value = true;
+  if (!stickToBottom.value) return;
+  await nextTick();
+  scrollToBottom();
+});
+watch(() => (appStore.activeMission ? appStore.activeMission.updatedAt : 0), async () => {
+  if (!stickToBottom.value) return;
+  await nextTick();
+  scrollToBottom();
+});
+
 const openBoardDetail = (missionId) => appStore.openMissionInBoard(missionId);
 const openSubtaskDetail = ({ rootId, subtask }) => appStore.openMissionInBoard(rootId, subtask.id);
 const answerMission = (mission, payload) => {
@@ -104,33 +156,33 @@ const applyFloat = () => {
   if (selection) selection.removeAllRanges();
 };
 
-onMounted(() => document.addEventListener('mousedown', onDocMouseDown));
+onMounted(() => {
+  document.addEventListener('mousedown', onDocMouseDown);
+  nextTick(() => { stickToBottom.value = true; scrollToBottom(); });
+});
 onBeforeUnmount(() => document.removeEventListener('mousedown', onDocMouseDown));
 </script>
 
 <template>
   <div class="stream-wrap stream-wrap--showcase" :class="{ 'stream-wrap--empty': !streamItems.length }">
-    <div ref="listEl" class="solo-list message-list" @mouseup="onListMouseUp" @wheel.passive="hideFloat">
+    <div ref="listEl" class="solo-list message-list" @mouseup="onListMouseUp" @wheel.passive="hideFloat" @scroll.passive="onListScroll">
       <template v-for="item in streamItems" :key="item.key">
-        <div
+        <ChatMessage
           v-if="item.type === 'message' && item.message.role === 'user'"
-          class="solo-card msg-card msg-card--user"
-          data-role="user"
-        >
-          <div class="msg-user">
-            <div class="msg-user-bubble msg-body">{{ item.message.content }}</div>
-          </div>
-        </div>
-        <div
+          :message="item.message"
+          :show-speaker="false"
+          :actions="['copy', 'quote']"
+          @quote="quoteMessage"
+        />
+        <ChatMessage
           v-else-if="item.type === 'message'"
-          class="solo-card msg-card msg-card--agent"
-          data-role="agent"
-        >
-          <div class="msg-agent">
-            <div v-if="item.message.speaker" class="msg-agent-speaker">{{ item.message.speaker }}</div>
-            <div class="msg-agent-body msg-body">{{ item.message.content }}</div>
-          </div>
-        </div>
+          :message="item.message"
+          :show-speaker="false"
+          :actions="['copy', 'quote', 'retry']"
+          :streaming="messageStream(item.message)"
+          @quote="quoteMessage"
+          @retry="retryMessage"
+        />
         <TaskCard
           v-else
           :card="item.mission"
@@ -143,13 +195,20 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocMouseDown))
           @answer="answerMission(item.mission, $event)"
           @fork="appStore.forkMission($event)"
           @resume="appStore.resumeMission($event)"
-          @cancel-followups="appStore.cancelMissionFollowUps($event)"
         />
       </template>
+      <ChatMessage
+        v-for="stream in chatStreams"
+        :key="stream.streamId"
+        :message="{ id: stream.streamId, role: 'agent', speaker: '产品总监', content: '', ts: stream.ts }"
+        :show-speaker="false"
+        :actions="[]"
+        :streaming="stream"
+      />
     </div>
     <div class="stream-empty">
-      <div class="stream-empty-title">开始你的第一个任务</div>
-      <div class="stream-empty-hint">在下方输入需求，产品总监会先理解需求、确认关键问题，再组织岗位并行开发。</div>
+      <div class="stream-empty-title">和产品总监聊聊你想做的事</div>
+      <div class="stream-empty-hint">直接说出需求，或先随便聊聊；需要动手时总监会先与你确认方案。</div>
     </div>
 
     <Teleport to="body">

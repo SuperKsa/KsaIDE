@@ -1,6 +1,6 @@
 <script setup>
 // 左列：①讨论标题 TAB（统一 TAB 组件：新建/切换/双击重命名/右键菜单/拖动换位）
-// ②消息流 + loading 覆盖 / 无项目空态 ③子会议详情态 ④任务状态栏 ⑤发送框
+// ②消息流 + loading 覆盖 / 无项目空态 ③任务状态栏 ④发送框
 import { computed, watchEffect } from 'vue';
 import { useAppStore } from '@/stores/appStore.js';
 import { showContextMenu } from '@/services/contextMenu.js';
@@ -9,7 +9,6 @@ import SoloTabRow from '@/components/common/SoloTabRow.vue';
 import SoloButton from '@/components/common/SoloButton.vue';
 import PromptModal from '@/components/modals/PromptModal.vue';
 import DiscussionStream from './DiscussionStream.vue';
-import SubmeetingDetail from './SubmeetingDetail.vue';
 import TaskStatusBar from './TaskStatusBar.vue';
 import SendBox from './SendBox.vue';
 
@@ -82,7 +81,7 @@ watchEffect(() => {
       @doubleclick="(tab) => promptRename(tab.id)"
     />
     <div class="stream-host">
-      <DiscussionStream :class="{ 'stream-wrap--hidden': !!appStore.activeSubmeetingId }" />
+      <DiscussionStream />
       <div class="pane-loading" :class="{ 'pane-loading--visible': loading }">
         <span class="loading-spinner"></span>
         <span class="loading-text">{{ loadingText }}</span>
@@ -97,7 +96,6 @@ watchEffect(() => {
         <SoloButton label="重试连接" kind="primary" @click="appStore.retryCore()" />
       </div>
     </div>
-    <SubmeetingDetail />
     <TaskStatusBar />
     <SendBox />
   </section>

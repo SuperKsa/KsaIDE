@@ -34,6 +34,15 @@ fs.writeFileSync(path.join(dataDir, 'store.json'), JSON.stringify({
     subtasks: [{ id: 'sub-stale-boot', role: 'frontend', roleLabel: '前端', badge: '前端-1', title: '残留子任务', detail: '', status: 'running', steps: [] }],
     documents: [], followUps: [], files: [], stats: { fileCount: 0, files: 0, additions: 0, deletions: 0, durationMs: 0, tokens: 0 },
     createdAt: 1, updatedAt: 1, anchorTs: 1,
+  }, {
+    id: 'mission-planning-boot', projectId: appRoot, discussionId: 'discussion-planning-boot',
+    title: '残留待确认安排', intent: 'generic', status: 'planning', pending: false, understandingPending: false,
+    brief: '待确认', understanding: { label: '总监理解', lines: ['待确认'] },
+    clarify: { index: 0, questions: [] }, commandLog: [], roles: [], subtasks: [],
+    plan: { title: '工作安排', overview: '', items: [{ id: 'pi-1', title: '计划项一', detail: '细节', role: 'frontend', roleLabel: '前端', dependsOn: [] }] },
+    planDrafts: [{ draftId: 'draft-1', role: 'frontend', roleLabel: '前端', badge: '前端-1', title: '计划项一', detail: '细节', steps: [] }],
+    documents: [], followUps: [], files: [], stats: { fileCount: 0, files: 0, additions: 0, deletions: 0, durationMs: 0, tokens: 0 },
+    createdAt: 1, updatedAt: 1, anchorTs: 1,
   }],
   discussions: [], messages: [], models: [], agents: [], subtasks: [], approvals: [], artifacts: [], submeetings: [],
 }));
@@ -119,12 +128,10 @@ try {
   check('激活项目为迁移项目', path.resolve(activeId) === path.resolve(appRoot), String(activeId));
   check('项目实体不含 password 字段', projects.data.projects.every((item) => !('password' in item) && !('privateKeyPath' in item)));
 
-  // 启动收口：上一进程残留的 running 假态必须被归一，否则发送框会误显【停止】
-  const bootSessions = await api('GET', '/api/sessions');
-  check('启动收口：残留 running 会话置 stopped 且无 running 会话', Array.isArray(bootSessions.data)
-    && bootSessions.data.some((item) => item.id === 'session-stale-boot' && item.status === 'stopped')
-    && !bootSessions.data.some((item) => item.status === 'running'),
-  JSON.stringify((bootSessions.data || []).map((item) => `${item.id}:${item.status}`)));
+  // 旧任务编排双轨已清理：/api/tasks、/api/sessions 等旧接口必须下线，不再与主卡片体系并行
+  const legacySessions = await api('GET', '/api/sessions');
+  const legacyTasks = await api('GET', '/api/tasks');
+  check('旧任务编排接口已下线（/api/tasks、/api/sessions 返回 404）', legacySessions.status === 404 && legacyTasks.status === 404, `${legacyTasks.status}/${legacySessions.status}`);
   const bootMissions = await api('GET', `/api/missions?projectId=${encodeURIComponent(activeId)}`);
   const staleMission = (bootMissions.data || []).find((item) => item.id === 'mission-stale-boot');
   check('启动收口：残留 running 主卡片转 paused 并保留子任务断点', !!staleMission
@@ -133,6 +140,11 @@ try {
     && staleMission.understandingPending === false
     && staleMission.subtasks[0] && staleMission.subtasks[0].status === 'paused',
   staleMission ? `${staleMission.status}/${staleMission.subtasks[0] && staleMission.subtasks[0].status}` : 'missing');
+  const bootPlanning = (bootMissions.data || []).find((item) => item.id === 'mission-planning-boot');
+  check('启动收口：待确认安排（planning）不被误改且计划保留', !!bootPlanning
+    && bootPlanning.status === 'planning'
+    && bootPlanning.plan && bootPlanning.plan.items[0] && bootPlanning.plan.items[0].id === 'pi-1',
+  bootPlanning ? `${bootPlanning.status}/${bootPlanning.plan && bootPlanning.plan.items.length}` : 'missing');
 
   const own = await api('GET', `/api/discussions?projectId=${encodeURIComponent(activeId)}`);
   check('激活项目下有默认讨论可用', own.status === 200 && own.data.length >= 1, `count=${(own.data || []).length}`);
@@ -198,11 +210,92 @@ try {
       check('澄清回答被接受并推进', answerRes.status === 200, answerRes.data && answerRes.data.error);
       await sleep(520);
     }
+    // 会议收口后进入“工作安排待确认”（planning），不再自动开工
+    const planned = await waitValue(async () => {
+      const res = await api('GET', `/api/missions/${missionId}`);
+      return res.data && res.data.status === 'planning' && res.data.plan && res.data.plan.items.length ? res.data : null;
+    }, 30000);
+    check('会议后生成工作安排并停在待确认态', !!planned, planned ? `items=${planned.plan.items.length}` : '未进入 planning');
+    if (planned) {
+      check('工作安排为 items 结构且含岗位/依赖字段', planned.plan.title === '工作安排'
+        && planned.plan.items.every((it) => it.id && it.title && it.roleLabel && Array.isArray(it.dependsOn)),
+      JSON.stringify(planned.plan.items.map((it) => `${it.roleLabel}:${it.title}`)));
+      const badSelf = await api('PUT', `/api/missions/${missionId}/plan`, {
+        items: planned.plan.items.map((it, index) => (index === 0 ? { ...it, dependsOn: [it.id] } : it)),
+      });
+      check('计划项自依赖被拒绝（400）', badSelf.status === 400, badSelf.data && badSelf.data.error);
+      const missingDep = await api('PUT', `/api/missions/${missionId}/plan`, {
+        items: planned.plan.items.map((it, index) => (index === 0 ? { ...it, dependsOn: ['pi-not-exist'] } : it)),
+      });
+      check('计划项缺失依赖被拒绝（400）', missingDep.status === 400, missingDep.data && missingDep.data.error);
+      if (planned.plan.items.length >= 2) {
+        const cycleItems = planned.plan.items.map((it, index) => (
+          index === 0 ? { ...it, dependsOn: [planned.plan.items[1].id] }
+            : index === 1 ? { ...it, dependsOn: [planned.plan.items[0].id] } : { ...it, dependsOn: [] }
+        ));
+        const cycle = await api('PUT', `/api/missions/${missionId}/plan`, { items: cycleItems });
+        check('计划项循环依赖被拒绝（400）', cycle.status === 400, cycle.data && cycle.data.error);
+      }
+      const badPlanItems = await api('PUT', `/api/missions/${missionId}/plan`, { items: 'oops' });
+      check('计划项 items 非数组被拒绝（400）', badPlanItems.status === 400, badPlanItems.data && badPlanItems.data.error);
+      const reordered = planned.plan.items.slice().reverse().map((it) => ({ ...it, dependsOn: [] }));
+      // 构造一条真实依赖链：第二项必须等第一项完成
+      if (reordered.length >= 2) reordered[1].dependsOn = [reordered[0].id];
+      const savePlan = await api('PUT', `/api/missions/${missionId}/plan`, { overview: '探针调整后的概述', items: reordered });
+      check('工作安排可重排/设置依赖并持久化', savePlan.status === 200
+        && savePlan.data.plan.items[0].id === reordered[0].id
+        && savePlan.data.plan.items[1].dependsOn[0] === reordered[0].id
+        && savePlan.data.plan.overview === '探针调整后的概述');
+      const saveUnderstanding = await api('PUT', `/api/missions/${missionId}/understanding`, { text: '探针编辑后的理解第一行\n探针编辑后的理解第二行' });
+      check('理解复述可编辑保存并回读', saveUnderstanding.status === 200
+        && saveUnderstanding.data.understanding.lines.length === 2
+        && saveUnderstanding.data.brief.includes('探针编辑后的理解第一行'));
+      const emptyUnderstanding = await api('PUT', `/api/missions/${missionId}/understanding`, { text: '   ' });
+      check('空理解内容被拒绝（400）', emptyUnderstanding.status === 400);
+      const longUnderstanding = await api('PUT', `/api/missions/${missionId}/understanding`, { text: '长'.repeat(501) });
+      check('单行理解超过 500 字被拒绝（400）', longUnderstanding.status === 400);
+      const manyLines = await api('PUT', `/api/missions/${missionId}/understanding`, { lines: Array.from({ length: 11 }, (_, i) => `第 ${i + 1} 行`) });
+      check('理解超过 10 行被拒绝（400）', manyLines.status === 400);
+      const tenLines = await api('PUT', `/api/missions/${missionId}/understanding`, { lines: Array.from({ length: 10 }, (_, i) => `理解第 ${i + 1} 行`) });
+      check('10 行理解可保存且视图完整回显', tenLines.status === 200 && tenLines.data.understanding.lines.length === 10);
+      const regenNoModel = await api('POST', `/api/missions/${missionId}/understanding/regenerate`, {});
+      check('无模型时重新生成理解返回 409 且不毁数据', regenNoModel.status === 409);
+      const pausePlan = await api('POST', `/api/missions/${missionId}/pause`, {});
+      check('待确认安排可暂停并记录 pausedFrom', pausePlan.status === 200
+        && pausePlan.data.status === 'paused' && pausePlan.data.pausedFrom === 'planning');
+      const resumePlan = await api('POST', `/api/missions/${missionId}/resume`, {});
+      check('待确认安排断点继续还原且计划不丢', resumePlan.status === 200
+        && resumePlan.data.status === 'planning'
+        && resumePlan.data.plan.items.length === reordered.length
+        && resumePlan.data.plan.items[1].dependsOn[0] === reordered[0].id
+        && resumePlan.data.subtasks.length === 0);
+      const confirmed = await api('POST', `/api/missions/${missionId}/plan/confirm`, {});
+      check('确认工作安排后进入执行并物化子任务', confirmed.status === 200
+        && confirmed.data.status === 'running'
+        && confirmed.data.subtasks.length === reordered.length
+        && confirmed.data.subtasks.every((sub) => sub.planItemId && Array.isArray(sub.dependsOnSubIds)));
+      // 依赖调度运行时证据：前置 running 期间，依赖项必须保持 pending
+      const earlyRun = await waitValue(async () => {
+        const res = await api('GET', `/api/missions/${missionId}`);
+        return res.data && res.data.subtasks.some((sub) => sub.status === 'running') ? res.data : null;
+      }, 8000);
+      if (earlyRun && reordered.length >= 2) {
+        const parentSub = earlyRun.subtasks.find((sub) => sub.planItemId === reordered[0].id);
+        const childSub = earlyRun.subtasks.find((sub) => sub.planItemId === reordered[1].id);
+        check('前置任务执行中时依赖项保持待开始', !!parentSub && parentSub.status === 'running'
+          && !!childSub && childSub.status === 'pending',
+        `parent=${parentSub && parentSub.status} child=${childSub && childSub.status}`);
+      } else {
+        check('前置任务执行中时依赖项保持待开始', false, '未观察到 running 子任务或计划项不足');
+      }
+      const editAfterConfirm = await api('PUT', `/api/missions/${missionId}/plan`, { items: reordered });
+      check('执行后计划结构冻结（PUT 409）', editAfterConfirm.status === 409);
+    }
     const done = await waitValue(async () => {
       const res = await api('GET', `/api/missions/${missionId}`);
       return res.data && res.data.status === 'completed' ? res.data : null;
     }, 45000);
-    check('主卡片经会议与并行子任务后完成', !!done, done ? `status=${done.status}` : '45s 未完成');
+    check('确认后经岗位执行完成', !!done, done ? `status=${done.status}` : '45s 未完成');
     if (done) {
       check('完成态含总结/统计/真实交付文件', !!done.summary && done.stats.fileCount >= 2 && done.files.every((file) => file.additions > 0), JSON.stringify(done.stats));
       check('岗位子任务全部完成且带工作步骤模板', done.subtasks.length >= 4 && done.subtasks.every((sub) => sub.status === 'done' && sub.workCount >= 1), `subs=${done.subtasks.length}`);
@@ -213,6 +306,36 @@ try {
       check('按子任务过滤工作细节', Array.isArray(subWork.data) && subWork.data.length >= 1 && subWork.data.every((item) => item.meta.missionSubtaskId === firstSub.id), `n=${subWork.data.length}`);
       const boardList = await api('GET', `/api/missions?projectId=${encodeURIComponent(opened.data.activeId)}`);
       check('看板列表包含该项目主卡片', boardList.data.some((item) => item.id === missionId));
+      // 后续启动建议：suggested 初态 → 排序/补充持久化 → 启动走同一消息编排
+      check('完成态生成后续启动建议（suggested）', Array.isArray(done.followUps) && done.followUps.length >= 1
+        && done.followUps.every((item) => item.status === 'suggested'), JSON.stringify(done.followUps));
+      const firstFollow = done.followUps[0];
+      const missingFollows = await api('PUT', `/api/missions/${missionId}/followups`, {});
+      check('后续建议缺 items 被拒绝（400）', missingFollows.status === 400, missingFollows.data && missingFollows.data.error);
+      const badFollows = await api('PUT', `/api/missions/${missionId}/followups`, { items: 'oops' });
+      check('后续建议 items 非数组被拒绝（400）', badFollows.status === 400, badFollows.data && badFollows.data.error);
+      const saveFollows = await api('PUT', `/api/missions/${missionId}/followups`, {
+        items: [...done.followUps.slice(1), { id: firstFollow.id, text: firstFollow.text, status: 'suggested' }, { text: '探针补充建议' }],
+      });
+      check('后续建议可排序/补充并持久化', saveFollows.status === 200
+        && saveFollows.data.followUps.length === done.followUps.length + 1
+        && saveFollows.data.followUps[saveFollows.data.followUps.length - 1].text === '探针补充建议');
+      const startFollow = await api('POST', `/api/missions/${missionId}/followups/${firstFollow.id}/start`, {});
+      check('启动建议返回 started 态', startFollow.status === 200
+        && startFollow.data.followUps.find((item) => item.id === firstFollow.id).status === 'started');
+      const followMessages = await api('GET', `/api/discussions/${missionDiscussionId}/messages?limit=200`);
+      const followMessageRows = followMessages.data && followMessages.data.items;
+      check('启动建议以用户消息进入同一沟通区', Array.isArray(followMessageRows)
+        && followMessageRows.some((item) => item.role === 'user' && item.content === firstFollow.text),
+      `n=${Array.isArray(followMessageRows) ? followMessageRows.length : '?'}`);
+      const startFollowAgain = await api('POST', `/api/missions/${missionId}/followups/${firstFollow.id}/start`, {});
+      const followRowsAgain = (await api('GET', `/api/discussions/${missionDiscussionId}/messages?limit=200`)).data.items;
+      const sameTextCount = (followRowsAgain || []).filter((item) => item.role === 'user' && item.content === firstFollow.text).length;
+      check('重复启动同一建议幂等（不重发用户消息）', startFollowAgain.status === 200
+        && startFollowAgain.data.followUps.find((item) => item.id === firstFollow.id).status === 'started'
+        && sameTextCount === 1, `userMsgs=${sameTextCount}`);
+      const startMissing = await api('POST', `/api/missions/${missionId}/followups/fp-not-exist/start`, {});
+      check('启动不存在建议返回 404', startMissing.status === 404);
       const fork = await api('POST', `/api/missions/${missionId}/fork`, {});
       check('Fork 生成新的澄清中主卡片', fork.status === 200 && fork.data.id !== missionId && fork.data.status === 'clarifying');
       const cancelled = await api('POST', `/api/missions/${fork.data.id}/cancel`, {});
@@ -252,16 +375,27 @@ try {
       && resumedRes.data.status === 'clarifying' && resumedRes.data.clarify.questions.length >= 3, resumedRes.data.status);
   }
 
-  // —— 接入模型后首条消息不再被关键词门禁拦截（意图交给模型理解阶段；模型不可达时会回退规则问题包）——
+  // —— 对话准入：闲聊不建卡；明确需求（模型不可达时回退规则）才建卡 ——
   const gateModel = await api('POST', '/api/models', { provider: 'custom', baseUrl: 'http://127.0.0.1:1/v1', apiKey: '', model: 'gate-test-model' });
   await api('POST', `/api/models/${gateModel.data.id}/select`, {});
   const gateDisc = await api('POST', '/api/discussions', { title: '模型门禁探针', projectId: opened.data.activeId });
-  await api('POST', `/api/discussions/${gateDisc.data.id}/messages`, { role: 'user', content: '今天天气真不错，适合出去走走' });
+  await api('POST', `/api/discussions/${gateDisc.data.id}/messages`, { role: 'user', content: '你好呀，今天天气真不错' });
+  const gateReply = await waitValue(async () => {
+    const res = await api('GET', `/api/discussions/${gateDisc.data.id}/messages?limit=50`);
+    const rows = res.data && res.data.items;
+    return Array.isArray(rows) ? rows.find((item) => item.role === 'agent' && item.meta && item.meta.kind === 'intakeReply') : null;
+  }, 12000);
+  const gateCardAfterChat = await waitValue(async () => {
+    const res = await api('GET', `/api/missions?projectId=${encodeURIComponent(opened.data.activeId)}`);
+    return (res.data || []).find((item) => item.discussionId === gateDisc.data.id) || null;
+  }, 800);
+  check('闲聊消息不创建主卡片并由总监自然回应', !!gateReply && !gateCardAfterChat, gateReply ? gateReply.content.slice(0, 40) : '无回复');
+  await api('POST', `/api/discussions/${gateDisc.data.id}/messages`, { role: 'user', content: '帮我做一个贪吃蛇网页小游戏' });
   const gateMissionRow = await waitValue(async () => {
     const res = await api('GET', `/api/missions?projectId=${encodeURIComponent(opened.data.activeId)}`);
     return (res.data || []).find((item) => item.discussionId === gateDisc.data.id) || null;
   }, 15000);
-  check('有可用模型时非需求关键词消息也建卡（不再走写死的规则拦截）', !!gateMissionRow && gateMissionRow.modelId === gateModel.data.id,
+  check('明确任务消息仍创建主卡片（模型失败时规则兜底）', !!gateMissionRow && gateMissionRow.modelId === gateModel.data.id,
     gateMissionRow ? `modelId=${gateMissionRow.modelId}` : '未建卡');
   if (gateMissionRow) await api('POST', `/api/missions/${gateMissionRow.id}/cancel`, {}).catch(() => {});
   await api('POST', `/api/models/${gateModel.data.id}/delete`, {});

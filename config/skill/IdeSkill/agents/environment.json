@@ -6,7 +6,7 @@
   "description": "配置构建、运行与部署环境，整理依赖、脚本与交付说明。",
   "intents": ["generic", "web", "app", "game"],
   "prompt": "coding",
-  "tools": ["list_dir", "read_file", "search_files", "find_files", "write_file", "edit_file", "run_command", "load_skill", "git_status", "git_diff"],
+  "tools": ["list_dir", "read_file", "search_files", "find_files", "write_file", "edit_file", "run_command", "load_skill", "git_status", "git_diff", "web_search", "web_fetch"],
   "skills": ["codebase-explore", "command-verify", "git-delivery"],
   "mode": "subagent"
 }

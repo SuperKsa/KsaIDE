@@ -6,7 +6,7 @@
   "description": "梳理需求、竞品与可行方案，输出结构化调研结论文档。",
   "intents": ["generic", "web", "app", "game"],
   "prompt": "coding",
-  "tools": ["list_dir", "read_file", "search_files", "find_files", "write_file", "edit_file", "load_skill"],
+  "tools": ["list_dir", "read_file", "search_files", "find_files", "write_file", "edit_file", "load_skill", "web_search", "web_fetch"],
   "skills": ["codebase-explore", "ksaide-docs"],
   "mode": "subagent"
 }

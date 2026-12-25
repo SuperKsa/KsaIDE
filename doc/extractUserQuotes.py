@@ -6,14 +6,18 @@ Trae CN 用户原话提取脚本（SoloStudio / KsaIDE2 项目专用，单文件
   1. 定位 Trae CN 本地加密库 database.db（SQLCipher 4，含 -wal）；
   2. 从运行中的 Trae CN 进程内存扫描并校验 SQLCipher 密钥（优先找加载 harness.dll 的进程）；
   3. 纯 Python 解密主库并合并已提交 WAL 帧，得到可被 sqlite3 读取的明文副本；
-  4. 只提取 project.absolute_path 含 KsaIDE2 的会话中 message_role='user' 的原话，
-     解析 chat_message_general.content 里的 text_content，不做任何改写；
-  5. 输出 Markdown：文档开头写入本脚本绝对路径与提取时间，正文序号内联（N、原话），无日期。
+     每次运行都会比对 live 库（database.db 与 -wal 的大小/mtime）与明文副本戳：
+       - 有变化或首次运行 → 自动重新复制/取密钥/解密/合并 WAL，保证拿到最新原话；
+       - 完全一致 → 复用明文副本快速提取（不会漏新消息）；
+  4. 只提取当前项目（默认按本脚本所属仓库根目录名匹配，本仓库为 KsaIDE2）的会话中
+     message_role='user' 的原话，解析 chat_message_general.content 里的 text_content，不做任何改写；
+  5. 每次运行整体覆盖输出 Markdown：文档开头写入本脚本绝对路径、提取时间、数据范围与条数，
+     正文序号内联（N、原话），无日期。
 
 用法（在 solo-studio 目录或任意目录均可）：
-  python doc/extractUserQuotes.py                 # 用缓存的明文副本快速重新生成
-  python doc/extractUserQuotes.py --refresh-db   # 重新复制/取密钥/解密最新库后生成
-  python doc/extractUserQuotes.py --plain-db D:/path/plain.db   # 直接用已解密库
+  python doc/extractUserQuotes.py                 # 自动检查最新 Trae 库 → 提取全部原话并覆盖输出
+  python doc/extractUserQuotes.py --refresh-db    # 忽略缓存戳，强制重新解密最新库
+  python doc/extractUserQuotes.py --plain-db D:/path/plain.db   # 指定明文副本缓存路径（默认 TEMP）
   python doc/extractUserQuotes.py --pid 24116 --key <64位hex>   # 手动指定进程/密钥
 
 依赖：Python 3.10+ 与 pycryptodome（pip install pycryptodome；本机已装 3.23）。
@@ -43,6 +47,14 @@ DEFAULT_LIVE_DB = os.path.join(os.environ.get("APPDATA", ""), "Trae CN", "Modula
 DEFAULT_PLAIN_DB = os.path.join(os.environ.get("TEMP", "."), "trae-db-plain", "database_decrypted.db")
 DEFAULT_WORK_DIR = os.path.join(os.environ.get("TEMP", "."), "trae-db-extract")
 DEFAULT_OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "用户原话.md")
+STAMP_SUFFIX = ".stamp.json"   # 明文副本对应的 live 库戳（大小+mtime），用于判断是否需要重新解密
+
+
+def default_project_like():
+    """默认取脚本所属项目根目录名（doc -> solo-studio -> 项目根），避免手改项目名。"""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    name = os.path.basename(root.rstrip("\\/")) or "KsaIDE2"
+    return "%%%s%%" % name
 
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 MEM_COMMIT = 0x1000
@@ -340,41 +352,86 @@ def apply_wal(enc_key, wal_path, plain_path):
     print("[wal] 已合并到明文副本")
 
 
+def source_stamp(live_db):
+    """记录 live 库（主库 + WAL）的大小与修改时间；任一变化都视为有新内容，必须重新解密。"""
+    stamp = {}
+    for key, path in (("db", live_db), ("wal", live_db + "-wal")):
+        if os.path.exists(path):
+            info = os.stat(path)
+            stamp[key] = {"size": info.st_size, "mtime_ns": info.st_mtime_ns}
+    return stamp
+
+
+def read_stamp(plain_db):
+    try:
+        with open(plain_db + STAMP_SUFFIX, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def write_stamp(plain_db, stamp):
+    with open(plain_db + STAMP_SUFFIX, "w", encoding="utf-8") as f:
+        json.dump(stamp, f)
+
+
 def build_plain_db(args):
-    if os.path.exists(args.plain_db) and not args.refresh_db:
-        print("[db] 使用缓存明文副本：%s（--refresh-db 可强制重建）" % args.plain_db)
+    live_db = args.live_db
+    if not os.path.exists(live_db):
+        raise RuntimeError("Trae 数据库不存在：%s" % live_db)
+    stamp = source_stamp(live_db)
+    if not args.refresh_db and os.path.exists(args.plain_db) and read_stamp(args.plain_db) == stamp:
+        print("[db] 明文副本与 Trae 库一致（无新内容），复用：%s" % args.plain_db)
         return
-    if not os.path.exists(args.live_db):
-        raise RuntimeError("Trae 数据库不存在：%s" % args.live_db)
+    print("[db] 检测到 Trae 库有更新或尚无副本，重新解密最新库...")
     os.makedirs(DEFAULT_WORK_DIR, exist_ok=True)
     enc_copy = os.path.join(DEFAULT_WORK_DIR, "database.db")
+    for suffix in ("", "-wal", "-shm"):
+        leftover = enc_copy + suffix
+        if os.path.exists(leftover):
+            os.remove(leftover)   # 清理上次中断残留
     print("[db] 复制加密库（约 2GB，请稍候）...")
-    shutil.copy2(args.live_db, enc_copy)
+    shutil.copy2(live_db, enc_copy)
     for suffix in ("-wal", "-shm"):
-        src = args.live_db + suffix
+        src = live_db + suffix
         if os.path.exists(src):
             shutil.copy2(src, enc_copy + suffix)
     with open(enc_copy, "rb") as f:
         page1 = f.read(PAGE_SIZE)
-    if page1[:16] == b"SQLite format 3\x00":
-        # 极少数情况下库未加密，直接复制即可
-        shutil.copy2(enc_copy, args.plain_db)
-        return
-    salt_hex = page1[:SALT_SIZE].hex()
-    key_hex = find_enc_key(page1, salt_hex, args.pid, args.key)
-    enc_key = bytes.fromhex(key_hex)
+    plain_dir = os.path.dirname(os.path.abspath(args.plain_db))
+    os.makedirs(plain_dir, exist_ok=True)
+    tmp_plain = args.plain_db + ".tmp"
+    if os.path.exists(tmp_plain):
+        os.remove(tmp_plain)
     try:
-        decrypt_main_db(enc_key, enc_copy, args.plain_db)
-        apply_wal(enc_key, enc_copy + "-wal", args.plain_db)
+        if page1[:16] == b"SQLite format 3\x00":
+            # 极少数情况下库未加密，直接使用副本
+            shutil.copy2(enc_copy, tmp_plain)
+        else:
+            salt_hex = page1[:SALT_SIZE].hex()
+            key_hex = find_enc_key(page1, salt_hex, args.pid, args.key)
+            enc_key = bytes.fromhex(key_hex)
+            decrypt_main_db(enc_key, enc_copy, tmp_plain)
+            apply_wal(enc_key, enc_copy + "-wal", tmp_plain)
+        # 先解密到 .tmp 再原子替换，避免中断留下半成品被当成有效副本
+        os.replace(tmp_plain, args.plain_db)
+        write_stamp(args.plain_db, stamp)
+        print("[db] 明文副本已刷新：db=%s 字节，wal=%s 字节"
+              % (stamp.get("db", {}).get("size", 0), stamp.get("wal", {}).get("size", 0)))
     finally:
-        # 加密副本仅为解密中转，完成后删除，避免与明文副本重复占用约 4GB 磁盘
+        # 加密副本与临时明文仅为解密中转，完成后清理，避免重复占用磁盘
         for suffix in ("", "-wal", "-shm"):
-            tmp = enc_copy + suffix
-            if os.path.exists(tmp):
+            leftover = enc_copy + suffix
+            if os.path.exists(leftover):
                 try:
-                    os.remove(tmp)
+                    os.remove(leftover)
                 except OSError:
                     pass
+        if os.path.exists(tmp_plain):
+            try:
+                os.remove(tmp_plain)
+            except OSError:
+                pass
 
 
 # ---------- 提取原话 ----------
@@ -440,7 +497,8 @@ def write_markdown(quotes, out_path, plain_db, project_like):
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     with open(out_path, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(lines))
-    print("[out] %d 条原话 -> %s" % (len(quotes), out_path))
+    print("[out] %d 条原话 -> %s（整体覆盖）" % (len(quotes), out_path))
+    print("[out] 最新一条：%s" % quotes[-1].splitlines()[0][:60])
 
 
 def main():
@@ -451,7 +509,7 @@ def main():
     parser.add_argument("--refresh-db", action="store_true", help="强制重新复制/取密钥/解密最新库")
     parser.add_argument("--pid", type=int, default=None, help="手动指定 Trae 进程 PID")
     parser.add_argument("--key", default=None, help="手动指定 64 位 hex SQLCipher 密钥")
-    parser.add_argument("--project-like", default="%KsaIDE2%", help="project.absolute_path 的 LIKE 匹配值")
+    parser.add_argument("--project-like", default=default_project_like(), help="project.absolute_path 的 LIKE 匹配值（默认取脚本所属项目根目录名）")
     args = parser.parse_args()
 
     setup_api()

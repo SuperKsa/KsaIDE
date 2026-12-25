@@ -9,25 +9,26 @@ const appStore = useAppStore();
 const statusText = {
   clarifying: '需求确认中',
   meeting: '会议确认中',
-  running: '工作中',
+  planning: '待确认安排',
+  running: '执行中',
   paused: '已暂停 · 可继续',
   completed: '已完成',
   cancelled: '已取消',
 };
 
-const mission = computed(() => appStore.currentMission);
-const active = computed(() => !!mission.value && ['clarifying', 'meeting', 'running', 'paused'].includes(mission.value.status));
+// 只跟随当前沟通区的任务，避免空对话里显示其它对话的任务造成错位
+const mission = computed(() => appStore.activeMission);
+const active = computed(() => !!mission.value && ['clarifying', 'meeting', 'planning', 'running', 'paused'].includes(mission.value.status));
 const done = computed(() => !!mission.value && mission.value.status === 'completed');
 const total = computed(() => (mission.value ? (mission.value.subtasks || []).length : 0));
 const doneCount = computed(() => (mission.value ? (mission.value.subtasks || []).filter((item) => item.status === 'done').length : 0));
 const pausedCount = computed(() => (mission.value ? (mission.value.subtasks || []).filter((item) => item.status === 'paused').length : 0));
 const labelText = computed(() => {
-  if (!mission.value) return '任务 0/0';
-  if (!total.value) return '需求澄清';
-  return `任务 ${doneCount.value}/${total.value}${pausedCount.value ? ` · 待继续 ${pausedCount.value}` : ''}`;
+  if (!mission.value || !total.value) return '';
+  return `进度 ${doneCount.value}/${total.value}${pausedCount.value ? ` · 待继续 ${pausedCount.value}` : ''}`;
 });
 const currentText = computed(() => {
-  if (!mission.value) return '暂无进行中的任务 · 点击打开任务看板';
+  if (!mission.value) return '当前对话暂无任务 · 点击打开任务看板';
   return `${mission.value.title} · ${statusText[mission.value.status] || mission.value.status}`;
 });
 const dotClass = computed(() => (mission.value ? `task-entry-dot task-entry-dot--${mission.value.status}` : 'task-entry-dot'));
@@ -42,7 +43,7 @@ const dotClass = computed(() => (mission.value ? `task-entry-dot task-entry-dot-
   >
     <span :class="dotClass"></span>
     <span class="task-entry-left">
-      <span class="task-entry-label">{{ labelText }}</span>
+      <span v-if="labelText" class="task-entry-label">{{ labelText }}</span>
       <span class="task-entry-current">{{ currentText }}</span>
     </span>
     <span class="task-entry-right">

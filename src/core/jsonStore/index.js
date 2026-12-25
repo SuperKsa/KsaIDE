@@ -12,8 +12,8 @@ function createJsonStore() {
   let state = load();
 
   function load() {
-    // 首启无文件即空仓；文件存在则信任其内容（原子写保证不会写一半）
-    if (!fs.existsSync(filePath)) return { meta: {}, tasks: [], sessions: [], subtasks: [], agents: [] };
+    // 首启无文件即空仓（集合惰性建仓）；文件存在则信任其内容（原子写保证不会写一半）
+    if (!fs.existsSync(filePath)) return { meta: {} };
     return JSON.parse(fs.readFileSync(filePath, 'utf8'));
   }
 

@@ -145,6 +145,35 @@
       }
     },
     {
+      "name": "web_search",
+      "description": "联网搜索公开资料（开源免 Key 方案：SearXNG 或 DuckDuckGo），返回标题、链接与摘要。需要进一步阅读时再调用 web_fetch。",
+      "permission": "read",
+      "handler": "toolHost.webSearch",
+      "input": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "description": "搜索关键词" },
+          "maxResults": { "type": "number", "description": "最多返回结果数，默认 5，最大 10" }
+        },
+        "required": ["query"]
+      }
+    },
+    {
+      "name": "web_fetch",
+      "description": "抓取指定 http/https 网页并提取正文纯文本，用于阅读搜索到的资料或官方文档。",
+      "permission": "read",
+      "handler": "toolHost.webFetch",
+      "input": {
+        "type": "object",
+        "properties": {
+          "url": { "type": "string", "description": "要抓取的网页链接（http/https）" },
+          "maxChars": { "type": "number", "description": "最多返回正文字符数，默认 6000，最大 20000" },
+          "timeoutMs": { "type": "number", "description": "抓取超时毫秒数，默认 15000" }
+        },
+        "required": ["url"]
+      }
+    },
+    {
       "name": "ask_user",
       "description": "仅在必须由用户决策且无法从项目推断时提问；提供带选项的问题，推荐项放第一位。主流程中优先使用主卡片澄清问题。",
       "permission": "question",

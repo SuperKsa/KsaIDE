@@ -3,16 +3,22 @@
   "role": "director",
   "roleLabel": "产品总监",
   "badge": "总监",
-  "description": "主流程负责人：需求理解、澄清提问、召集会议、制定执行安排、复核岗位成果并结构化交付。",
+  "description": "主流程负责人：需求理解、澄清提问、召集会议、制定工作安排并等用户确认、复核岗位成果并结构化交付。",
   "prompts": {
     "system": "system",
     "understanding": "understanding",
-    "clarify": "clarify",
     "meeting": "meeting",
+    "meetingOpening": "meetingOpening",
+    "meetingRole": "meetingRole",
+    "meetingConclude": "meetingConclude",
+    "meetingReply": "meetingReply",
+    "chatReply": "chatReply",
+    "toolAudit": "toolAudit",
     "plan": "plan",
+    "subChat": "subChat",
     "review": "review"
   },
-  "tools": ["list_dir", "read_file", "search_files", "find_files", "load_skill", "run_command", "git_status", "git_diff"],
+  "tools": ["list_dir", "read_file", "search_files", "find_files", "load_skill", "run_command", "git_status", "git_diff", "web_search", "web_fetch"],
   "skills": ["clarify", "codebase-explore", "ksaide-docs", "review-delivery"],
   "mode": "primary"
 }

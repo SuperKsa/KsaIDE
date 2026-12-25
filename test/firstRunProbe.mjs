@@ -62,8 +62,8 @@ try {
     check('首启项目列表为空（不伪造项目）', Array.isArray(projects.data.openIds) && projects.data.openIds.length === 0, JSON.stringify(projects.data.openIds));
     const discussions = await api('/api/discussions');
     check('首启默认讨论可用（无项目时也返回数组）', discussions.status === 200 && Array.isArray(discussions.data), `status=${discussions.status}`);
-    const tasks = await api('/api/tasks');
-    check('首启任务列表可读', tasks.status === 200 && Array.isArray(tasks.data), `count=${(tasks.data || []).length}`);
+    const missions = await api('/api/missions');
+    check('首启主卡片列表可读（空数组）', missions.status === 200 && Array.isArray(missions.data) && missions.data.length === 0, `count=${(missions.data || []).length}`);
     const files = await api('/api/files');
     check('首启无项目文件树为空态', files.status === 200 && files.data.path === '' && files.data.children.length === 0);
     const opened = await fetch(`http://127.0.0.1:${freePort}/api/projects/openLocal`, {

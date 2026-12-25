@@ -3,6 +3,8 @@
 const weekNames = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 const stepKinds = new Set(['think', 'search', 'read', 'edit', 'command', 'verify', 'doc', 'meeting', 'board']);
 
+const { normalizePlan } = require('./plan');
+
 const pad = (value) => String(value).padStart(2, '0');
 
 function formatClock(ts) {
@@ -38,6 +40,7 @@ function normalizeSteps(steps) {
       kind,
       title: item.title || '',
       detail: item.detail || '',
+      ts: item.ts || null,
       time: item.time || (item.ts ? formatClock(item.ts) : ''),
       isError: !!item.isError,
     };
@@ -47,7 +50,8 @@ function normalizeSteps(steps) {
 const statusMeta = {
   clarifying: { text: '需求确认中', tone: 'warn' },
   meeting: { text: '召开会议中', tone: 'warn' },
-  running: { text: '开发中', tone: 'ok' },
+  planning: { text: '待确认安排', tone: 'warn' },
+  running: { text: '执行中', tone: 'ok' },
   paused: { text: '已暂停 · 可继续', tone: 'warn' },
   completed: { text: '已完成', tone: 'info' },
   cancelled: { text: '已取消', tone: 'idle' },
@@ -101,24 +105,20 @@ function pendingQuestionOf(mission) {
   };
 }
 
-// 规则内核的默认执行安排：按岗位类型分阶段汇总，保证未接模型时卡片也有完整结构
-function buildFallbackPlan(subtasks) {
-  const list = subtasks || [];
-  const planRoles = new Set(['research', 'design', 'testing']);
-  const first = list.filter((item) => planRoles.has(item.role));
-  const second = list.filter((item) => !planRoles.has(item.role));
-  const stages = [];
-  if (first.length) {
-    stages.push({ name: '第一阶段：需求与方案', items: first.map((item) => ({ role: item.roleLabel, text: `${item.title}：${item.detail || ''}`.trim() })) });
-  }
-  if (second.length) {
-    stages.push({ name: '第二阶段：开发与验证', items: second.map((item) => ({ role: item.roleLabel, text: `${item.title}：${item.detail || ''}`.trim() })) });
-  }
-  return {
-    title: '执行安排',
-    overview: '先确认需求与方案，再按岗位并行开发，最后统一验证并归档交付。',
-    stages,
-  };
+// 后续启动建议归一：旧 checked 清单统一呈现为 suggested/started 两态，不再使用勾选语义
+function normalizeFollowUps(followUps) {
+  return (Array.isArray(followUps) ? followUps : []).map((item, index) => {
+    if (typeof item === 'string') {
+      return { id: `fp-${index + 1}`, text: item, status: 'suggested', startedAt: 0 };
+    }
+    const started = item.status === 'started' || !!item.startedAt;
+    return {
+      id: String(item.id || `fp-${index + 1}`),
+      text: String(item.text || '').trim(),
+      status: started ? 'started' : 'suggested',
+      startedAt: item.startedAt || 0,
+    };
+  }).filter((item) => item.text);
 }
 
 function cleanConclusion(text) {
@@ -168,7 +168,7 @@ function decorateMission(mission, discussionTitle) {
     sourceSession: discussionTitle || mission.sourceSession || '主讨论',
     understanding: {
       label: understanding.label || '总监理解',
-      lines: understanding.lines.slice(0, 5),
+      lines: understanding.lines.slice(0, 10),
       pending: !!mission.understandingPending,
     },
     documents,
@@ -178,10 +178,15 @@ function decorateMission(mission, discussionTitle) {
     pendingQuestion: mission.status === 'clarifying' ? pendingQuestionOf(mission) : null,
     canResume: mission.status === 'paused',
     meetingConclusion: mission.meetingConclusion || '',
+    meetingLatest: mission.meetingLatest || null,
+    meetingStatus: mission.meetingStatus || '',
+    meetingTitle: mission.meetingTitle || '',
+    meetingRoles: Array.isArray(mission.meetingRoles) ? mission.meetingRoles : [],
     // 规划阶段前不展示“添加岗位”（避免仅出现“总监”造成误解；兼容旧记录里残留的“总监”）
     rolesLine: derivedRolesLine || (mission.rolesLine && mission.rolesLine !== '总监' ? mission.rolesLine : ''),
     subtasks,
-    plan: mission.plan || (subtasks.length ? buildFallbackPlan(subtasks) : null),
+    plan: normalizePlan(mission.plan, subtasks),
+    followUps: normalizeFollowUps(mission.followUps),
     files,
     stats: {
       ...stats,
@@ -198,11 +203,23 @@ function decorateMission(mission, discussionTitle) {
       : [],
   };
   if (mission.finishedAt && (mission.status === 'completed' || mission.status === 'cancelled')) {
-    decorated.endMeta = `${formatDateTime(mission.finishedAt)} 结束 | 耗时 ${formatDuration(decorated.stats.durationMs)} | 消耗 ${Number(decorated.stats.tokens || 0).toLocaleString('en-US')} Tok`;
+    const finished = new Date(mission.finishedAt);
+    const shortEnd = `${pad(finished.getMonth() + 1)}-${pad(finished.getDate())} ${pad(finished.getHours())}:${pad(finished.getMinutes())}`;
+    decorated.endMeta = `${shortEnd} 结束 · 耗时 ${formatDuration(decorated.stats.durationMs)} · 消耗 ${Number(decorated.stats.tokens || 0).toLocaleString('en-US')} Tok`;
   } else {
     decorated.endMeta = '';
   }
   return decorated;
 }
 
-module.exports = { decorateMission, normalizeSteps, viewQuestions, pendingQuestionOf, buildFallbackPlan, cleanConclusion, formatDateTime, formatClock, formatDuration };
+module.exports = {
+  decorateMission,
+  normalizeSteps,
+  viewQuestions,
+  pendingQuestionOf,
+  normalizeFollowUps,
+  cleanConclusion,
+  formatDateTime,
+  formatClock,
+  formatDuration,
+};

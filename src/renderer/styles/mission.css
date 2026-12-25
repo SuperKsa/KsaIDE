@@ -60,7 +60,7 @@
   border-radius: 5px;
   background: #45454d;
   color: #f0f0f2;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 1.6;
 }
@@ -74,7 +74,7 @@
   font-weight: 700;
   color: var(--color-text);
 }
-.mission-time { flex: none; margin-left: auto; font-size: 11px; color: var(--color-text-dim); white-space: nowrap; }
+.mission-time { flex: none; margin-left: auto; font-size: 12px; color: var(--color-text-dim); white-space: nowrap; }
 .mission-status { flex: none; white-space: nowrap; }
 .mission-status--clarifying,
 .mission-status--meeting { color: #e0a94a; }
@@ -82,15 +82,8 @@
 .mission-status--completed { color: #6fb7e8; }
 .mission-status--cancelled { color: var(--color-text-dim); }
 .mission-open { flex: none; display: inline-flex; color: var(--color-accent); }
-.mission-brief { font-size: 12px; line-height: 1.65; color: var(--color-text-soft); }
-.mission-brief p { margin: 0 0 4px; }
-.mission-brief p:last-child { margin-bottom: 0; }
 
 /* —— 需求澄清向导 —— */
-.clarify-hint { display: flex; align-items: center; gap: 10px; margin: 2px 0; color: var(--color-accent); }
-.clarify-hint-line { flex: 1; height: 1px; background: var(--color-border); }
-.clarify-hint-text { flex: none; font-size: 12px; white-space: nowrap; }
-.clarify-list { display: flex; flex-direction: column; }
 .clarify-q { padding: 9px 0; border-top: 1px dashed var(--color-border); }
 .clarify-q:first-child { border-top: none; padding-top: 2px; }
 .clarify-q-title { font-size: 12.5px; font-weight: 700; color: var(--color-text); margin-bottom: 3px; }
@@ -112,140 +105,16 @@
   text-align: left;
   cursor: pointer;
 }
-.clarify-option::before { content: '▸'; flex: none; color: var(--color-text-dim); font-size: 11px; }
+.clarify-option::before { content: '▸'; flex: none; color: var(--color-text-dim); font-size: 12px; }
 .clarify-option:hover:not(:disabled) { background: var(--color-hover); color: var(--color-text); }
 .clarify-option--selected { color: var(--color-accent); font-weight: 600; }
 .clarify-option--selected::before { color: var(--color-accent); }
 .clarify-option:disabled { cursor: default; }
 .clarify-custom { display: flex; gap: 6px; margin-top: 7px; }
-.clarify-input {
-  flex: 1;
-  min-width: 0;
-  height: 28px;
-  padding: 0 9px;
-  border: 1px solid var(--color-border-strong);
-  border-radius: 4px;
-  background: #1a1a1c;
-  color: var(--color-text);
-  font-size: 12px;
-  font-family: inherit;
-  outline: none;
-}
-.clarify-input:focus { border-color: var(--color-accent-border); }
-.clarify-answer { margin-top: 6px; font-size: 12px; color: var(--color-accent); }
-
-/* —— 会议阶段行 —— */
-.mission-meeting-wrap { display: flex; flex-direction: column; gap: 5px; }
-.mission-meeting-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 7px 9px;
-  border: 1px solid var(--color-border);
-  border-radius: 5px;
-  background: #202024;
-  color: var(--color-text);
-  font-size: 12px;
-  font-family: inherit;
-  cursor: pointer;
-}
-.mission-meeting-row:hover { border-color: var(--color-accent-border); }
-.mission-meeting-icon { display: inline-flex; color: var(--color-accent); }
-.mission-meeting-title { flex: 1; text-align: left; }
-.mission-meeting-state { flex: none; font-size: 11px; color: #e0a94a; }
-.mission-meeting-state--ended { color: var(--color-text-dim); }
-.mission-meeting-chevron { display: inline-flex; color: var(--color-accent); }
-.mission-meeting-conclusion {
-  padding: 5px 9px;
-  border-left: 2px solid var(--color-accent-border);
-  font-size: 12px;
-  color: var(--color-text-soft);
-  line-height: 1.6;
-}
-.mission-meeting-conclusion p { margin: 0; }
-
-/* —— 子任务手风琴 + 工作细节滚动区 —— */
-.mission-subtasks { display: flex; flex-direction: column; border-top: 1px dashed var(--color-border); }
-.mission-sub { border-bottom: 1px dashed var(--color-border); }
-.mission-sub:last-child { border-bottom: none; }
-.mission-sub-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 7px 2px;
-  border: none;
-  background: transparent;
-  font-family: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.mission-sub-head:hover .mission-sub-title { color: var(--color-accent); }
-.mission-sub-badge {
-  flex: none;
-  min-width: 46px;
-  padding: 1px 7px;
-  border-radius: 5px;
-  background: #3d3d45;
-  color: #ececf0;
-  font-size: 11px;
-  font-weight: 600;
-  text-align: center;
-}
-.mission-sub-title {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-  color: var(--color-text);
-}
-.mission-sub-state { flex: none; font-size: 11px; color: var(--color-text-dim); }
-.mission-sub-state--running { color: var(--color-accent); }
-.mission-sub-state--done { color: #6fb7e8; }
-.mission-sub-chevron { display: inline-flex; flex: none; color: var(--color-text-dim); transition: transform 0.15s ease; }
-.mission-sub--expanded .mission-sub-chevron { transform: rotate(90deg); color: var(--color-accent); }
-.mission-sub-detail { display: flex; flex-direction: column; gap: 7px; padding: 0 2px 9px; }
-.mission-sub-desc { margin: 0; font-size: 12px; line-height: 1.6; color: var(--color-text-soft); }
-.mission-sub-feed { border: 1px solid var(--color-border); border-radius: 5px; background: #19191b; overflow: hidden; }
-.mission-workfeed { max-height: 172px; overflow-y: auto; padding: 7px 9px; display: flex; flex-direction: column; gap: 5px; }
-.mission-workfeed--loading { opacity: 0.6; }
-.mission-workfeed-empty { padding: 10px; text-align: center; font-size: 12px; color: var(--color-text-dim); }
-.mission-work-row { display: flex; align-items: flex-start; gap: 7px; }
-.mission-work-icon { display: inline-flex; margin-top: 2px; color: var(--color-accent); }
-.mission-work-main { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: 12px; line-height: 1.55; }
-.mission-work-title { flex: none; color: var(--color-text); font-weight: 600; }
-.mission-work-detail { min-width: 0; color: var(--color-text-dim); }
-.mission-work-text { font-size: 12px; color: var(--color-text-soft); }
-.mission-work-text p { margin: 0 0 4px; }
-
-/* —— 卡片尾部：取消入口 / 总结 / 统计 / 文件 / Fork —— */
-.mission-active-bar { display: flex; justify-content: flex-end; padding-top: 5px; border-top: 1px dashed var(--color-border); }
-.mission-cancel-btn {
-  padding: 2px 11px;
-  border: 1px solid var(--color-border-strong);
-  border-radius: 4px;
-  background: transparent;
-  color: var(--color-text-dim);
-  font-size: 11px;
-  font-family: inherit;
-  cursor: pointer;
-}
-.mission-cancel-btn:hover { color: var(--color-danger); border-color: var(--color-danger); }
-.mission-cancelled-tip { font-size: 12px; color: var(--color-text-dim); }
-.mission-done-head { font-size: 12.5px; font-weight: 700; color: #37b6d8; }
-.mission-summary { font-size: 12px; line-height: 1.7; color: var(--color-text-soft); }
-.mission-summary h2, .mission-summary h3 { font-size: 12.5px; margin: 6px 0 3px; color: var(--color-text); }
-.mission-summary ul, .mission-summary ol { margin: 2px 0; padding-left: 18px; }
-.mission-summary code { font-size: 11px; }
-.mission-stats { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; padding: 2px 0; }
+/* —— 卡片尾部：统计 / 文件行 / 结束信息 —— */
 .mission-stat-files { color: #6fb7e8; }
 .mission-stat-add { color: var(--color-ok); }
 .mission-stat-del { color: var(--color-danger); }
-.mission-stat-duration, .mission-stat-tokens { color: var(--color-text-dim); }
-.mission-filelist { display: flex; flex-direction: column; gap: 2px; max-height: 176px; overflow-y: auto; padding: 5px; border: 1px solid var(--color-border); border-radius: 6px; background: #19191b; }
 .mission-file-row {
   display: flex;
   align-items: center;
@@ -269,12 +138,12 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   direction: rtl;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--color-text-dim);
 }
-.mission-file-add { flex: none; font-size: 11px; color: var(--color-ok); }
+.mission-file-add { flex: none; font-size: 12px; color: var(--color-ok); }
 .mission-done-actions { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
-.mission-end-meta { margin-left: auto; font-size: 11px; color: var(--color-text-dim); white-space: nowrap; }
+.mission-end-meta { margin-left: auto; font-size: 12px; color: var(--color-text-dim); white-space: nowrap; }
 
 /* —— 右侧任务看板视图 —— */
 .task-board-view { display: none; flex: 1; min-height: 0; flex-direction: column; background: var(--color-panel); }
@@ -339,11 +208,12 @@
   color: var(--color-text-dim);
 }
 .board-card-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
-.board-card-progress { font-size: 11px; color: var(--color-accent); }
-.board-card-role { padding: 0 6px; border-radius: 4px; background: #2a2a31; color: var(--color-text-dim); font-size: 10.5px; line-height: 1.7; }
-.board-card-time { margin-left: auto; font-size: 11px; color: var(--color-text-dim); }
+.board-card-progress { font-size: 12px; color: var(--color-accent); }
+.board-card-role { padding: 0 6px; border-radius: 4px; background: #2a2a31; color: var(--color-text-dim); font-size: 12px; line-height: 1.7; }
+.board-card-time { margin-left: auto; font-size: 12px; color: var(--color-text-dim); }
 .board-detail-bar { display: flex; align-items: center; gap: 10px; flex: none; }
 .board-back-btn { flex: none; }
 .board-detail-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 700; }
 .board-detail-host { flex: 1; min-height: 0; }
 .board-detail-host .mission-card { padding: 4px 2px; background: transparent; }
+

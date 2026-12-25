@@ -27,7 +27,7 @@ function findLanIp() {
   return candidates.length ? candidates[0].ip : '127.0.0.1';
 }
 
-function startLanServer(eventBus, orchestrator, services) {
+function startLanServer(eventBus, services) {
   // 多实例并行开发时端口可能被占：7788 → 7890 → 7910 顺延；SOLO_LAN_PORT 可指定单端口（探针隔离用）
   const candidatePorts = process.env.SOLO_LAN_PORT ? [Number(process.env.SOLO_LAN_PORT)] : [7788, 7890, 7910];
   const lanIp = findLanIp();
@@ -37,10 +37,10 @@ function startLanServer(eventBus, orchestrator, services) {
   const corsHeaders = {
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Headers': 'content-type',
-    'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
+    'Access-Control-Allow-Methods': 'GET,POST,PUT,OPTIONS',
   };
   const routes = createRoutes({
-    eventBus, orchestrator, services, corsHeaders,
+    eventBus, services, corsHeaders,
     getLan: () => currentLan,
     getLocal: () => currentLocal,
   });

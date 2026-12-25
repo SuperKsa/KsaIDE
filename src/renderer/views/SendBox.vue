@@ -5,9 +5,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { useAppStore } from '@/stores/appStore.js';
 import { useRightStore } from '@/stores/rightStore.js';
 import { showContextMenu } from '@/services/contextMenu.js';
-import { openModal } from '@/services/modal.js';
 import SoloIcon from '@/components/common/SoloIcon.vue';
-import AgentModal from '@/components/modals/AgentModal.vue';
 
 const appStore = useAppStore();
 const rightStore = useRightStore();
@@ -31,13 +29,6 @@ const resizing = ref(false);
 const modelPopover = reactive({ visible: false, left: 0, top: 0 });
 const consumedComposerIds = new Set();
 
-const agents = computed(() => appStore.agents);
-const agentOptions = computed(() => (agents.value.length
-  ? agents.value.map((agent) => ({ id: agent.id, label: `Agent · ${agent.name}(${agent.role})` }))
-  : [{
-    id: '',
-    label: appStore.coreStatus === 'ready' ? '暂无 Agent' : (appStore.coreStatus === 'timeout' ? '内核未就绪' : '正在连接内核…'),
-  }]));
 const selectedModel = computed(() => appStore.selectedModelInfo);
 const enabledModels = computed(() => appStore.enabledModels);
 // 停止/发送态只认当前讨论主卡片的真实工作状态（旧 tasks/sessions 子系统的残留 running 不得影响此按钮）
@@ -300,8 +291,20 @@ const commandSubmenu = () => commandItems.map((item) => ({
   label: item.label,
   onClick: () => insertCommandChip(item.token, item.label),
 }));
-const openPlusMenu = (event) => {
+// 技能子菜单读取真实 IdeSkill + 项目 .ksaIDE/Skill 清单，不再显示占位“暂无可用技能”
+const skillSubmenu = () => (appStore.skillCatalog.length
+  ? appStore.skillCatalog.map((skill) => ({
+    label: skill.name || skill.id,
+    onClick: () => insertCommandChip(`/skill ${skill.name || skill.id}`, `技能 · ${skill.name || skill.id}`),
+  }))
+  : [{ label: '暂无可用技能', disabled: true }]);
+// 菜单贴着触发按钮上方弹出，避免盖住 + 按钮导致误触
+const anchorOf = (event) => {
   const rect = (event.currentTarget || event.target).getBoundingClientRect();
+  return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, x: rect.left, y: rect.top };
+};
+const openPlusMenu = (event) => {
+  const anchor = anchorOf(event);
   const openFiles = rightStore.openFiles;
   const refItems = openFiles.length
     ? openFiles.map((file) => {
@@ -312,8 +315,10 @@ const openPlusMenu = (event) => {
   refItems.push({ separator: true });
   refItems.push({ label: '项目根目录', onClick: () => insertRefChip('@.', '@.') });
   showContextMenu({
-    x: rect.left,
-    y: rect.top - 4,
+    x: anchor.x,
+    y: anchor.y,
+    placement: 'top',
+    anchor,
     items: [
       { label: '使用 @ 引用上下文', icon: 'at', submenu: refItems },
       { label: '使用 / 调用命令和技能', icon: 'command', submenu: commandSubmenu() },
@@ -329,15 +334,35 @@ const openPlusMenu = (event) => {
       { separator: true },
       { label: '命令', icon: 'command', submenu: commandSubmenu() },
       { label: '插件', icon: 'plugin', submenu: [{ label: '暂无已安装插件', disabled: true }] },
-      { label: '技能', icon: 'sparkle', submenu: [{ label: '暂无可用技能', disabled: true }] },
-      { label: '飞书文档', icon: 'doc', submenu: [{ label: '未连接飞书文档', disabled: true }] },
+      { label: '技能', icon: 'sparkle', submenu: skillSubmenu() },
     ],
   });
 };
 
-// —— Agent 下拉 / 新建 ——
-const openAgentModal = () => {
-  openModal({ title: '新建 Agent', component: AgentModal });
+// —— 三档审批菜单：手动 / 自动 / 完全 ——
+const approvalModes = [
+  { mode: 'manual', label: '手动审批', short: '每次确认', desc: '每个写入/命令都需你确认' },
+  { mode: 'auto', label: '自动审批', short: '低风险放行', desc: '低风险放行，破坏性/越界经 AI 审核后必要时询问' },
+  { mode: 'full', label: '完全自动', short: '直接运行', desc: '不经审批直接在本机运行' },
+];
+const approvalInfo = computed(() => approvalModes.find((item) => item.mode === appStore.approvalMode) || approvalModes[0]);
+const openApprovalMenu = (event) => {
+  const anchor = anchorOf(event);
+  showContextMenu({
+    x: anchor.x,
+    y: anchor.y,
+    placement: 'top',
+    anchor,
+    items: [
+      { type: 'label', label: '审批模式' },
+      ...approvalModes.map((item) => ({
+        label: item.label,
+        checked: appStore.approvalMode === item.mode,
+        shortcut: item.short,
+        onClick: () => appStore.setApprovalMode(item.mode),
+      })),
+    ],
+  });
 };
 
 // —— 模型弹层 ——
@@ -392,16 +417,6 @@ const onSendClick = () => {
   submit();
 };
 
-// 当前选中的 Agent 失效时落到首个可用 Agent
-watch(
-  agents,
-  (list) => {
-    if (list.length && !list.some((agent) => agent.id === appStore.selectedAgent)) {
-      appStore.selectAgent(list[0].id);
-    }
-  },
-  { immediate: true }
-);
 watch(
   () => appStore.composerQueue,
   () => processComposer()
@@ -443,28 +458,13 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="send-approve"
-          :class="{ 'send-approve--on': appStore.autoApprove }"
-          title="自动批准开关"
-          @click="appStore.toggleAutoApprove()"
+          :class="{ 'send-approve--on': appStore.approvalMode !== 'manual', 'send-approve--full': appStore.approvalMode === 'full' }"
+          :title="`审批模式：${approvalInfo.label}（${approvalInfo.desc}）`"
+          @click="openApprovalMenu"
         >
           <span class="send-approve-dot"></span>
-          <span class="send-approve-label">自动审批</span>
+          <span class="send-approve-label">{{ approvalInfo.label }}</span>
           <SoloIcon name="chevronDown" :size="9" />
-        </button>
-        <div class="send-field send-field--agent">
-          <span class="send-field-icon"><SoloIcon name="users" :size="11" /></span>
-          <select
-            class="send-select send-agent-select"
-            :disabled="!agents.length"
-            :value="appStore.selectedAgent"
-            @change="appStore.selectAgent($event.target.value)"
-          >
-            <option v-for="option in agentOptions" :key="`${option.id}:${option.label}`" :value="option.id">{{ option.label }}</option>
-          </select>
-          <span class="send-field-chevron"><SoloIcon name="chevronDown" :size="9" /></span>
-        </div>
-        <button type="button" class="send-add-agent" title="新建 Agent" @click="openAgentModal">
-          <SoloIcon name="plus" :size="11" />
         </button>
       </div>
       <div class="send-footer-right">

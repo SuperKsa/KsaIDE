@@ -36,3 +36,15 @@ export const postStrict = (base, path, body = {}) => {
   if (!base) return Promise.reject(new Error('core 尚未连接'));
   return requestJson(base, path, postOptions(body));
 };
+
+const putOptions = (body) => ({
+  method: 'PUT',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body || {}),
+});
+
+// 严格 PUT：工作安排/理解复述/后续建议等整体保存，非 2xx 抛出服务端文案
+export const putStrict = (base, path, body = {}) => {
+  if (!base) return Promise.reject(new Error('core 尚未连接'));
+  return requestJson(base, path, putOptions(body));
+};

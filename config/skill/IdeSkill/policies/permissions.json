@@ -5,6 +5,7 @@
     "edit": { "level": "write", "approval": "auto", "description": "写入/编辑项目文件，必须记录 fileService 快照" },
     "execute": { "level": "high", "approval": "auto", "description": "执行项目命令；命中破坏性模式时直接拒绝" },
     "git": { "level": "write", "approval": "never", "description": "只读 Git 状态/差异；禁止自动提交推送" },
+    "web": { "level": "safe", "approval": "never", "description": "联网搜索与网页正文抓取（只读，不改本机状态）" },
     "skill": { "level": "safe", "approval": "never", "description": "加载 IdeSkill 技能说明" },
     "question": { "level": "interactive", "approval": "never", "description": "向用户提问，阻塞等待回答" },
     "todo": { "level": "safe", "approval": "never", "description": "更新步骤清单" },

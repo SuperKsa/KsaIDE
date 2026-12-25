@@ -45,22 +45,18 @@ window.soloApp = {
     appStore: {
       store: {
         get: snapshotOf(appStore, [
-          'activeTask', 'mainSession', 'activeMission', 'missionBusy',
-          'visibleDiscussions', 'activeDiscussion', 'currentMessages', 'currentSubmeetings',
-          'activeSubmeeting', 'enabledModels', 'selectedModelInfo', 'boardMission', 'currentMission', 'boardMissions',
+          'activeMission', 'missionBusy',
+          'visibleDiscussions', 'activeDiscussion', 'currentMessages',
+          'enabledModels', 'selectedModelInfo', 'boardMission', 'currentMission', 'boardMissions',
         ]),
       },
       actions: appStore,
       selectors: {
-        activeTask: () => appStore.activeTask,
-        mainSession: () => appStore.mainSession,
         activeMission: () => appStore.activeMission,
         missionBusy: () => appStore.missionBusy,
         visibleDiscussions: () => appStore.visibleDiscussions,
         activeDiscussion: () => appStore.activeDiscussion,
         currentMessages: () => appStore.currentMessages,
-        currentSubmeetings: () => appStore.currentSubmeetings,
-        activeSubmeeting: () => appStore.activeSubmeeting,
         enabledModels: () => appStore.enabledModels,
         selectedModelInfo: () => appStore.selectedModelInfo,
         boardMission: () => appStore.boardMission,

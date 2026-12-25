@@ -93,6 +93,9 @@ function createDiscussionHub({ store, eventBus, getActiveProjectId = () => null 
       meta: fields.meta || null, // 精修：结构化元信息（如 agent 步骤 { stepKind, agentId, taskId, status }）
     };
     const stored = store.insert('messages', message, echo);
+    // 记录讨论最近活跃时间：重开应用时优先恢复最近有消息的讨论，并供状态栏/排序使用
+    const discussion = all('discussions').find((item) => item.id === fields.discussionId);
+    if (discussion) store.update('discussions', discussion.id, { lastMessageAt: message.ts, updatedAt: message.ts }, echo);
     eventBus.publish('messageSent', stored);
     return stored;
   }
@@ -149,6 +152,14 @@ function createDiscussionHub({ store, eventBus, getActiveProjectId = () => null 
     return cb(stored);
   }
 
+  // 更新消息内容/元信息并广播（重试重新生成总监回复、子沟通区回复落库等）
+  function updateMessage(messageId, patch, cb) {
+    const message = mustFind('messages', messageId, 'message');
+    const stored = store.update('messages', messageId, { ...message, ...patch, updatedAt: Date.now() }, echo);
+    eventBus.publish('messageUpdated', stored);
+    return cb(stored);
+  }
+
   // 重编辑重发：原件若在场先撤回（原话"撤回重新编辑"），内容重发为一条新消息
   function reEditMessage(discussionId, input, cb) {
     const original = mustFind('messages', input.messageId, 'message');
@@ -182,7 +193,7 @@ function createDiscussionHub({ store, eventBus, getActiveProjectId = () => null 
   const meetingRuns = new Map();
 
   const mkUtter = (fields) => ({
-    id: mkId('utter'), role: fields.role, speaker: fields.speaker || null, content: fields.content, ts: Date.now(),
+    id: mkId('utter'), role: fields.role, speaker: fields.speaker || null, content: fields.content, ts: Date.now(), meta: fields.meta || null,
   });
 
   // 统一落下 submeeting 变更并广播 submeetingUpdated（payload = 完整子会议实体含 transcript）
@@ -233,7 +244,8 @@ function createDiscussionHub({ store, eventBus, getActiveProjectId = () => null 
     const stored = store.insert('submeetings', submeeting, echo);
     eventBus.publish('submeetingConvened', stored);
     eventBus.publish('submeetingUpdated', stored);
-    if (kind === 'meeting' && stored.roles.length) {
+    // simulate=false：真实多岗位会议由编排层逐个岗位调用模型并写入发言，不启规则节拍模拟
+    if (kind === 'meeting' && stored.roles.length && input.simulate !== false) {
       const run = { id: stored.id, index: 0, timer: null };
       meetingRuns.set(stored.id, run);
       armMeeting(run);
@@ -246,12 +258,31 @@ function createDiscussionHub({ store, eventBus, getActiveProjectId = () => null 
     return cb(conveneInternal(input));
   }
 
-  // 成员/用户插话：open/paused 均可追加 transcript，广播 submeetingUpdated；已结束 409
+  // 成员/用户插话：open/paused/ended 均可追加 transcript（会议结束后仍可继续讨论），广播 submeetingUpdated
   function speak(submeetingId, input, cb) {
     const submeeting = mustFind('submeetings', submeetingId, 'submeeting');
-    if (submeeting.status === 'ended') fail('子会议已结束', 409);
-    const entry = mkUtter({ role: input.role || 'user', speaker: input.speaker, content: input.content });
+    const entry = mkUtter({ role: input.role || 'user', speaker: input.speaker, content: input.content, meta: input.meta || null });
     return cb(commitSub(submeetingId, { transcript: [...submeeting.transcript, entry] }));
+  }
+
+  // 会议发言编辑/删除/结论更新（结束后继续讨论与发言重生成、删除）
+  function updateUtterance(submeetingId, utteranceId, patch, cb) {
+    const submeeting = mustFind('submeetings', submeetingId, 'submeeting');
+    if (!submeeting.transcript.some((item) => item.id === utteranceId)) fail(`发言不存在: ${utteranceId}`, 404);
+    const transcript = submeeting.transcript.map((item) => (item.id === utteranceId ? { ...item, ...patch } : item));
+    return cb(commitSub(submeetingId, { transcript }));
+  }
+
+  function deleteUtterance(submeetingId, utteranceId, cb) {
+    const submeeting = mustFind('submeetings', submeetingId, 'submeeting');
+    if (!submeeting.transcript.some((item) => item.id === utteranceId)) fail(`发言不存在: ${utteranceId}`, 404);
+    const transcript = submeeting.transcript.filter((item) => item.id !== utteranceId);
+    return cb(commitSub(submeetingId, { transcript }));
+  }
+
+  function setSubmeetingConclusion(submeetingId, conclusion, cb) {
+    const submeeting = mustFind('submeetings', submeetingId, 'submeeting');
+    return cb(commitSub(submeetingId, { conclusion }));
   }
 
   // 暂停：仅 open 可暂停；停模拟定时器，已发言保留
@@ -325,47 +356,6 @@ function createDiscussionHub({ store, eventBus, getActiveProjectId = () => null 
     });
   }
 
-  // 会话活动落讨论消息流（M2ui 本地活动条目按计划迁入 discussionHub）：落默认讨论（第一条 open）
-  const activityLabels = {
-    pending: '会话已创建',
-    running: '会话已启动',
-    paused: '会话已暂停',
-    completed: '会话已完成',
-    failed: '会话失败',
-    stopped: '会话已停止',
-  };
-
-  // 活动落点：当前项目第一条 open 讨论
-  const activityTarget = () => {
-    const projectId = getActiveProjectId();
-    const open = openDiscussions();
-    const own = projectId ? open.filter((item) => item.projectId === projectId) : open;
-    return own[0] || open[0];
-  };
-
-  // 活动落库：没有任何讨论时（如首启 0 项目）直接跳过，活动条目只在有讨论流时才有落点
-  function logSessionActivity(session, cb) {
-    const target = activityTarget();
-    if (!target) return cb(null);
-    const label = activityLabels[session.status] || `会话状态 ${session.status}`;
-    const stored = insertMessage({ discussionId: target.id, role: 'agent', speaker: 'core', content: `${label} · 会话 ${session.id} · 目标：${session.goal}` });
-    return cb(stored);
-  }
-
-  // Agent 执行步骤完成落默认讨论消息（精修：步骤持久化展示，content 为「标题 · 细节」，meta 带步骤元信息）
-  function logAgentStep(step, cb) {
-    const target = activityTarget();
-    if (!target) return cb(null);
-    const stored = insertMessage({
-      discussionId: target.id,
-      role: 'agent',
-      speaker: 'core',
-      content: `${step.title} · ${step.detail}`,
-      meta: { stepKind: step.kind, agentId: step.agentId, taskId: step.taskId, status: 'done' },
-    });
-    return cb(stored);
-  }
-
   // 项目级默认讨论保障：该项目无 open 讨论时建「主讨论」（切项目/首启调用，返回项目内已有讨论）
   function ensureProjectDiscussion(projectId, cb) {
     if (!projectId) return cb(null);
@@ -384,10 +374,11 @@ function createDiscussionHub({ store, eventBus, getActiveProjectId = () => null 
 
   return {
     createDiscussion, listDiscussions, renameDiscussion, closeDiscussion,
-    sendMessage, withdrawMessage, reEditMessage, listMessages,
+    sendMessage, withdrawMessage, reEditMessage, listMessages, updateMessage,
     appendAgentMessage, recordUserMessage, getDiscussion,
     convene, speak, pause, resume, conclude, listSubmeetings, getSubmeeting,
-    digest, logSessionActivity, logAgentStep, seed, ensureProjectDiscussion,
+    updateUtterance, deleteUtterance, setSubmeetingConclusion,
+    digest, seed, ensureProjectDiscussion,
   };
 }
 
